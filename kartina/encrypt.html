@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Шифрование портрета</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 16px; color: #222; background: #fafaf7; }
+  h1 { font-size: 22px; }
+  label { display: block; margin: 14px 0 4px; font-weight: 600; }
+  input[type=password], input[type=file] { width: 100%; padding: 8px; box-sizing: border-box; }
+  button { margin-top: 18px; padding: 10px 18px; font-size: 16px; cursor: pointer; }
+  .hint { color: #666; font-size: 14px; }
+  #log { white-space: pre-wrap; background: #fff; border: 1px solid #ddd; padding: 10px; margin-top: 16px; min-height: 60px; font: 13px/1.4 monospace; }
+</style>
+</head>
+<body>
+<h1>Шифрование фотографий портрета</h1>
+<p class="hint">Всё выполняется на этом компьютере, в браузере. Пароль и исходные фотографии никуда не отправляются.
+На выходе — архив <b>portrait_encrypted.zip</b>: его содержимое загружается в бакет Yandex Object Storage.</p>
+
+<label for="files">Слои портрета (PNG): base.png, eyes_closed.png, mouth_A.png … mouth_H.png, mouth_X.png</label>
+<input type="file" id="files" accept="image/png" multiple>
+
+<label for="pass1">Пароль картины (не короче 12 символов)</label>
+<input type="password" id="pass1" autocomplete="new-password">
+<label for="pass2">Пароль ещё раз</label>
+<input type="password" id="pass2" autocomplete="new-password">
+
+<label for="keyinfo">Если портрет уже загружали — выберите прежний keyinfo.json (тогда планшеты не спросят пароль заново)</label>
+<input type="file" id="keyinfo" accept="application/json">
+
+<button id="go">Зашифровать и скачать архив</button>
+<div id="log"></div>
+
+<script type="module">
+import { deriveKey, encryptBytes, encryptJSON, randomBytes, toB64, fromB64, PBKDF2_ITERATIONS } from "./crypto.js";
+
+const REQUIRED = ["base.png", "eyes_closed.png", ..."ABCDEFGHX".split("").map(m => `mouth_${m}.png`)];
+const log = t => { document.getElementById("log").textContent += t + "\n"; };
+
+// --- минимальный ZIP без сжатия (метод STORE) ---
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xFFFFFFFF; for (const x of b) c = CRC[(c ^ x) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zip(files) {
+  const parts = [], central = [];
+  let offset = 0;
+  const u16 = v => [v & 255, (v >> 8) & 255], u32 = v => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+  for (const { name, data } of files) {
+    const nb = new TextEncoder().encode(name), crc = crc32(data);
+    const head = [...u32(0x04034b50), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nb.length), ...u16(0)];
+    parts.push(new Uint8Array(head), nb, data);
+    central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nb.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)]), nb);
+    offset += head.length + nb.length + data.length;
+  }
+  const size = central.reduce((s, p) => s + p.length, 0);
+  const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(size), ...u32(offset), ...u16(0)]);
+  return new Blob([...parts, ...central, end], { type: "application/zip" });
+}
+
+document.getElementById("go").onclick = async () => {
+  document.getElementById("log").textContent = "";
+  const files = [...document.getElementById("files").files];
+  const p1 = document.getElementById("pass1").value, p2 = document.getElementById("pass2").value;
+  if (p1.length < 12) return log("Пароль должен быть не короче 12 символов.");
+  if (p1 !== p2) return log("Пароли не совпадают.");
+  const names = files.map(f => f.name);
+  const missing = REQUIRED.filter(n => !names.includes(n));
+  if (missing.length) return log("Не хватает файлов: " + missing.join(", "));
+
+  let keyinfo;
+  const kf = document.getElementById("keyinfo").files[0];
+  if (kf) {
+    keyinfo = JSON.parse(await kf.text());
+    log("Использую прежнюю соль из keyinfo.json.");
+  } else {
+    keyinfo = { format: "KRT1", kdf: "PBKDF2-SHA-256", iterations: PBKDF2_ITERATIONS, salt: toB64(randomBytes(16)), cipher: "AES-256-GCM" };
+  }
+  log("Получаю ключ из пароля (несколько секунд)…");
+  const key = await deriveKey(p1, fromB64(keyinfo.salt), keyinfo.iterations);
+
+  const version = new Date().toISOString();
+  const out = [{ name: "keyinfo.json", data: new TextEncoder().encode(JSON.stringify(keyinfo, null, 1)) }];
+  const listed = [];
+  for (const f of files.filter(f => REQUIRED.includes(f.name))) {
+    const data = new Uint8Array(await f.arrayBuffer());
+    const encName = f.name.replace(/\.png$/, ".enc");
+    out.push({ name: encName, data: await encryptBytes(key, encName, data) });
+    listed.push({ name: f.name, file: encName, size: data.length });
+    log(`зашифрован ${f.name} → ${encName}`);
+  }
+  out.push({ name: "manifest.enc", data: await encryptJSON(key, "manifest.enc", { version, files: listed }) });
+  log("Манифест зашифрован. Версия портрета: " + version);
+
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(zip(out));
+  a.download = "portrait_encrypted.zip";
+  a.click();
+  log("Готово: архив скачан. Распакуйте его и загрузите все файлы в папку portrait бакета.");
+};
+</script>
+</body>
+</html>

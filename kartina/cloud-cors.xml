@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Правило CORS для бакета: разрешает картине (сайт на GitHub Pages) читать файлы портрета.
+     Замените LOGIN на свой логин GitHub. -->
+<CORSConfiguration>
+  <CORSRule>
+    <AllowedOrigin>https://LOGIN.github.io</AllowedOrigin>
+    <AllowedMethod>GET</AllowedMethod>
+    <AllowedMethod>HEAD</AllowedMethod>
+    <AllowedHeader>*</AllowedHeader>
+    <MaxAgeSeconds>3600</MaxAgeSeconds>
+  </CORSRule>
+</CORSConfiguration>
