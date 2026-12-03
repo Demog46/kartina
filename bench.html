@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Замер возможностей планшета</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; background: #14110f; color: #f0e6d2; }
+  h1 { font-size: 20px; }
+  button { font-size: 18px; padding: 14px 18px; margin: 6px 6px 6px 0; border-radius: 10px; border: 0; background: #c89b4a; color: #1b1510; }
+  button:disabled { opacity: .5; }
+  pre { background: #000; color: #9f9; padding: 10px; border-radius: 8px; white-space: pre-wrap; font-size: 14px; min-height: 120px; }
+  audio { width: 100%; margin-top: 8px; }
+  small { color: #b9ad97; }
+</style>
+</head>
+<body>
+<h1>Замер: потянет ли планшет нейросети</h1>
+<small>Откройте эту страницу на планшете в Chrome, по очереди нажмите кнопки и пришлите мне весь текст из окна ниже.
+Страница ничего не сохраняет и не отправляет. Wi-Fi нужен для скачивания модели музыки (около 300 МБ).</small>
+<div>
+  <button id="b1">1. Устройство и видеокарта</button>
+  <button id="b2">2. Скорость видеокарты</button>
+  <button id="b3">3. Музыка нейросетью (3 с)</button>
+</div>
+<pre id="log">Нажмите кнопку 1.</pre>
+<audio id="player" controls hidden></audio>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const logEl = $("log");
+let started = false;
+function log(s) {
+  if (!started) { logEl.textContent = ""; started = true; }
+  logEl.textContent += s + "\n";
+  logEl.scrollTop = logEl.scrollHeight;
+}
+const ms = t => (t / 1000).toFixed(1) + " с";
+
+// ---------------------------------------------------------------- 1. устройство
+async function info() {
+  log("=== 1. Устройство ===");
+  log("Браузер: " + navigator.userAgent);
+  log("Ядер процессора: " + navigator.hardwareConcurrency);
+  log("Память (оценка Chrome, ГБ): " + (navigator.deviceMemory ?? "н/д"));
+  log("Экран: " + screen.width + "×" + screen.height + ", масштаб " + devicePixelRatio);
+  log("Защищённый контекст (https): " + isSecureContext);
+  if (!navigator.gpu) { log("WebGPU: НЕТ (нейросети пойдут на процессоре, это в разы медленнее)"); return; }
+  try {
+    const ad = await navigator.gpu.requestAdapter();
+    if (!ad) { log("WebGPU: адаптер не найден"); return; }
+    const i = ad.info || (ad.requestAdapterInfo ? await ad.requestAdapterInfo() : {});
+    log("WebGPU: ЕСТЬ. Видеокарта: " + [i.vendor, i.architecture, i.description].filter(Boolean).join(" / "));
+    log("Макс. буфер: " + Math.round(ad.limits.maxBufferSize / 1048576) + " МБ; shader-f16: " + ad.features.has("shader-f16"));
+  } catch (e) { log("WebGPU: ошибка " + e.message); }
+}
+
+// ---------------------------------------------------------------- 2. скорость видеокарты (умножение матриц)
+async function gpuSpeed() {
+  log("\n=== 2. Скорость видеокарты ===");
+  if (!navigator.gpu) { log("WebGPU нет — тест пропущен."); return; }
+  const N = 1024, ITER = 20;
+  const ad = await navigator.gpu.requestAdapter();
+  const dev = await ad.requestDevice();
+  const bytes = N * N * 4;
+  const mk = usage => dev.createBuffer({ size: bytes, usage });
+  const A = mk(GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+  const B = mk(GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+  const C = mk(GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+  const fill = new Float32Array(N * N).fill(0.001);
+  dev.queue.writeBuffer(A, 0, fill);
+  dev.queue.writeBuffer(B, 0, fill);
+  const code = `
+    @group(0) @binding(0) var<storage, read> a: array<f32>;
+    @group(0) @binding(1) var<storage, read> b: array<f32>;
+    @group(0) @binding(2) var<storage, read_write> c: array<f32>;
+    @compute @workgroup_size(8, 8)
+    fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+      let n = ${N}u;
+      if (g.x >= n || g.y >= n) { return; }
+      var s = 0.0;
+      for (var k = 0u; k < n; k = k + 1u) { s = s + a[g.y * n + k] * b[k * n + g.x]; }
+      c[g.y * n + g.x] = s;
+    }`;
+  const pipe = dev.createComputePipeline({ layout: "auto", compute: { module: dev.createShaderModule({ code }), entryPoint: "main" } });
+  const bg = dev.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [A, B, C].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+  const run = n => {
+    const enc = dev.createCommandEncoder();
+    for (let i = 0; i < n; i++) {
+      const p = enc.beginComputePass(); p.setPipeline(pipe); p.setBindGroup(0, bg); p.dispatchWorkgroups(N / 8, N / 8); p.end();
+    }
+    dev.queue.submit([enc.finish()]);
+    return dev.queue.onSubmittedWorkDone();
+  };
+  await run(2);                                  // прогрев
+  const t0 = performance.now();
+  await run(ITER);
+  const dt = (performance.now() - t0) / 1000;
+  const gflops = 2 * N ** 3 * ITER / dt / 1e9;
+  log(`Умножение матриц ${N}×${N}: ${dt.toFixed(2)} с на ${ITER} повторов → ${gflops.toFixed(1)} ГФЛОПС (простой шейдер).`);
+  log(gflops >= 40 ? "Оценка: мощности хватает для небольших нейросетей в реальном времени."
+    : gflops >= 10 ? "Оценка: небольшие нейросети пойдут, но с задержкой в секунды."
+    : "Оценка: видеокарта слабая; тяжёлые нейросети будут считаться минутами.");
+  dev.destroy();
+}
+
+// ---------------------------------------------------------------- 3. музыка нейросетью
+function wav(samples, rate) {
+  const buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); w(8, "WAVEfmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, samples.length * 2, true);
+  samples.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+async function music() {
+  log("\n=== 3. Музыка нейросетью ===");
+  log("Загружаю библиотеку и модель MusicGen small (до 300 МБ, только в первый раз)…");
+  const T = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2");
+  const device = navigator.gpu ? "webgpu" : "wasm";
+  const t0 = performance.now();
+  const tok = await T.AutoTokenizer.from_pretrained("Xenova/musicgen-small");
+  const model = await T.MusicgenForConditionalGeneration.from_pretrained("Xenova/musicgen-small", {
+    dtype: { text_encoder: "q8", decoder_model_merged: "q8", encodec_decode: "fp32" },
+    device,
+  });
+  log(`Модель загружена за ${ms(performance.now() - t0)} (устройство: ${device}).`);
+  const inputs = tok("calm nostalgic piano melody, warm, short");
+  const TOKENS = 150;                            // ≈ 3 секунды звука (50 токенов = 1 с)
+  const t1 = performance.now();
+  const audio = await model.generate({ ...inputs, max_new_tokens: TOKENS, do_sample: true, guidance_scale: 3 });
+  const dt = (performance.now() - t1) / 1000;
+  log(`Сгенерировано ${TOKENS / 50} с музыки за ${dt.toFixed(1)} с → на 30 с понадобится примерно ${(dt * 10).toFixed(0)} с.`);
+  const rate = model.config.audio_encoder.sampling_rate;
+  const data = audio.data ?? audio.cpuData ?? audio;
+  const p = $("player"); p.src = URL.createObjectURL(wav(Float32Array.from(data), rate)); p.hidden = false;
+  log("Готово, ниже плеер — послушайте результат.");
+}
+
+for (const [id, fn] of [["b1", info], ["b2", gpuSpeed], ["b3", music]]) {
+  $(id).onclick = async () => {
+    $(id).disabled = true;
+    try { await fn(); } catch (e) { log("ОШИБКА: " + (e.message || e)); }
+    $(id).disabled = false;
+  };
+}
+</script>
+</body>
+</html>
