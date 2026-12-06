@@ -24,7 +24,7 @@ export const CONFIG = {
     // Адрес папки в бакете, куда программа на компьютере загружает фото,
     // например "https://storage.yandexcloud.net/kartina-portrait/gallery".
     // Пустая строка — демонстрационные фото из assets/demo.
-    cloud_url: "",
+    cloud_url: "https://storage.yandexcloud.net/kartinochkaaaaa123/gallery",
     demo: "assets/demo/items.json",
     update_check_min: 2,      // как часто проверять новые фото (минут), когда у картины никого нет
     music_volume: 0.8,

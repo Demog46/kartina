@@ -261,6 +261,15 @@ class S3Store:
                                region_name=cfg.get("region", "ru-central1"),
                                aws_access_key_id=cfg["access_key"], aws_secret_access_key=cfg["secret_key"])
 
+        origins = cfg.get("cors_origins", ["https://demog46.github.io"])
+        if origins:                              # планшету разрешено читать файлы с этого сайта
+            try:
+                self.s3.put_bucket_cors(Bucket=self.bucket, CORSConfiguration={"CORSRules": [{
+                    "AllowedOrigins": origins, "AllowedMethods": ["GET", "HEAD"],
+                    "AllowedHeaders": ["*"], "MaxAgeSeconds": 3600}]})
+            except Exception as e:
+                log(f"Не удалось настроить CORS бакета {self.bucket}: {e}")
+
     def _k(self, name):
         return f"{self.prefix}/{name}" if self.prefix else name
 
