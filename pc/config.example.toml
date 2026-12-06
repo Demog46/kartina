@@ -5,8 +5,17 @@ work  = "work"           # служебная папка: готовые рол�
 poll_seconds = 5         # как часто проверять папку
 
 [animate]
-# "liveportrait" — оживление нейросетью; "kenburns" — простой наезд камеры (для проверки без нейросети)
-engine = "liveportrait"
+# "wan" — Wan 2.2 TI2V-5B, генерация видео по фото (лучшее качество, несколько минут на фото);
+# "liveportrait" — только мимика лица по образцу (быстро); "kenburns" — наезд камеры (проверка без нейросети)
+engine = "wan"
+wan_model = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+wan_max_area = 901120     # 1280×704 (720p); для ускорения — 399360 (832×480)
+wan_frames = 121          # 121 кадр = 5 с при 24 к/с
+wan_steps = 30            # больше — качественнее и дольше (официально 50)
+wan_guidance = 5.0
+# {description} — описание фото (из «имя.txt» или нейросетью BLIP)
+wan_prompt = "{description}. The person comes to life: blinks slowly, smiles gently, slightly turns the head, natural breathing, subtle hair and clothing movement. Static camera, photorealistic, keep the original photo style and colors."
+wan_negative = "camera movement, zoom, blurry, distorted face, deformed hands, extra fingers, morphing, flicker, jitter, text, watermark, low quality, cartoon"
 liveportrait_dir = "C:/AI/LivePortrait"              # куда скачан LivePortrait
 driving_video = "assets/examples/driving/d6.mp4"     # «ведущий» ролик с мимикой (путь внутри LivePortrait или полный)
 python = "C:/AI/LivePortrait/venv/Scripts/python.exe" # Python, в котором установлен LivePortrait

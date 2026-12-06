@@ -110,8 +110,51 @@ def animate_liveportrait(photo: Path, out: Path, cfg):
              "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-movflags", "+faststart", str(out)])
 
 
-# ------------------------------------------------------------------ описание фото и музыка
 _models = {}
+
+
+def animate_wan(photo: Path, out: Path, cfg):
+    """Wan 2.2 TI2V-5B: настоящая генерация видео по фото и текстовому описанию движения."""
+    import torch
+    from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
+    from diffusers.utils import export_to_video
+    from PIL import Image
+    if "wan" not in _models:
+        mid = cfg.get("wan_model", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+        log(f"  загружаю нейросеть видео {mid} (первый раз скачивается ~30 ГБ)…")
+        vae = AutoencoderKLWan.from_pretrained(mid, subfolder="vae", torch_dtype=torch.float32)
+        pipe = WanImageToVideoPipeline.from_pretrained(mid, vae=vae, torch_dtype=torch.bfloat16)
+        pipe.enable_model_cpu_offload()          # части модели по очереди в видеокарту — помещается в 16 ГБ
+        try:
+            pipe.vae.enable_tiling()             # декодирование кадров кусками, без всплеска памяти в конце
+        except Exception:
+            pass
+        _models["wan"] = pipe
+    pipe = _models["wan"]
+    img = Image.open(photo).convert("RGB")
+    area, mod = cfg.get("wan_max_area", 1280 * 704), 32
+    ar = img.height / img.width
+    h = max(mod, round((area * ar) ** 0.5 / mod) * mod)
+    w = max(mod, round((area / ar) ** 0.5 / mod) * mod)
+    img = img.resize((w, h), Image.LANCZOS)
+    prompt = cfg["wan_prompt"].format(description=describe(photo))
+    frames = cfg.get("wan_frames", 121)
+    frames = (frames - 1) // 4 * 4 + 1                 # модели нужно 4k+1 кадров
+    log(f"  видео {w}×{h}, {frames} кадров, {cfg.get('wan_steps', 30)} шагов; описание: {prompt}")
+    t0 = time.time()
+    result = pipe(image=img, prompt=prompt, negative_prompt=cfg.get("wan_negative", ""), height=h, width=w,
+                  num_frames=frames, num_inference_steps=cfg.get("wan_steps", 30),
+                  guidance_scale=cfg.get("wan_guidance", 5.0)).frames[0]
+    log(f"  нейросеть видео: {time.time() - t0:.0f} с")
+    raw = out.with_suffix(".raw.mp4")
+    export_to_video(result, str(raw), fps=24)
+    run([ffmpeg(), "-y", "-i", str(raw), "-an", "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "medium",
+         "-crf", "20", "-movflags", "+faststart", str(out)])
+    raw.unlink(missing_ok=True)
+    torch.cuda.empty_cache()
+
+
+# ------------------------------------------------------------------ описание фото и музыка
 
 
 def describe(photo: Path) -> str:
@@ -119,6 +162,8 @@ def describe(photo: Path) -> str:
     txt = photo.with_suffix(".txt")
     if txt.exists():
         return txt.read_text(encoding="utf-8").strip()
+    if photo in _desc:
+        return _desc[photo]
     from PIL import Image
     from transformers import BlipForConditionalGeneration, BlipProcessor
     if "blip" not in _models:
@@ -127,7 +172,11 @@ def describe(photo: Path) -> str:
         _models["blip"] = (BlipProcessor.from_pretrained(name), BlipForConditionalGeneration.from_pretrained(name).to(_device()))
     proc, model = _models["blip"]
     inputs = proc(Image.open(photo).convert("RGB"), return_tensors="pt").to(_device())
-    return proc.decode(model.generate(**inputs, max_new_tokens=30)[0], skip_special_tokens=True)
+    _desc[photo] = proc.decode(model.generate(**inputs, max_new_tokens=30)[0], skip_special_tokens=True)
+    return _desc[photo]
+
+
+_desc = {}
 
 
 def _device():
@@ -246,7 +295,9 @@ class Pipeline:
             self.state["check"] = base64.b64encode(encrypt(self.key, "check", b"ok")).decode()
         up = cfg["upload"]
         self.store = FolderStore(up) if up["mode"] == "folder" else S3Store(up)
-        self.animate = animate_liveportrait if cfg["animate"]["engine"] == "liveportrait" else animate_kenburns
+        engine = cfg["animate"]["engine"]
+        self.engine = engine
+        self.animate = {"liveportrait": animate_liveportrait, "wan": animate_wan}.get(engine, animate_kenburns)
         self.music = music_musicgen if cfg["music"]["engine"] == "musicgen" else music_test
         self.failed = set()
 
@@ -265,7 +316,7 @@ class Pipeline:
         log(f"Новое фото: {photo.name} (id {pid})")
         d = self.work / pid
         d.mkdir(exist_ok=True)
-        video, music = d / "video.mp4", d / "music.wav"
+        video, music = d / f"video_{self.engine}.mp4", d / "music.wav"
         t0 = time.time()
         if not video.exists():
             log("  оживляю…")
@@ -331,12 +382,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=str(HERE / "config.toml"))
     ap.add_argument("--once", action="store_true", help="обработать папку один раз и выйти")
+    ap.add_argument("--redo", action="store_true", help="заново обработать все фото (например, после смены нейросети)")
     args = ap.parse_args()
     cfg = tomllib.loads(Path(args.config).read_text("utf-8"))
     password = os.environ.get("KARTINA_PASSWORD") or getpass.getpass("Пароль картины (не короче 12 символов): ")
     if len(password) < 12:
         sys.exit("Пароль слишком короткий")
     pipe = Pipeline(cfg, password)
+    if args.redo:
+        pipe.state["items"] = []
+        log("Режим --redo: все фото из папки будут обработаны заново.")
     log(f"Слежу за папкой {pipe.inbox}. Положите туда фото (jpg/png). Ctrl+C — выход.")
     while True:
         pipe.step()
