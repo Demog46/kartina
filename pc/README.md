@@ -6,6 +6,9 @@
 
 ## 1. Установка (один раз, Windows)
 
+**Быстро:** двойной щелчок по `install.bat` — он сам поставит всё из пунктов 1–4 и спросит ключи облака.
+Дальше — раздел «Работа». Ниже — то же вручную.
+
 1. Установите [Python 3.11 или новее](https://www.python.org/downloads/) (галочка «Add to PATH»)
    и [ffmpeg](https://www.gyan.dev/ffmpeg/builds/) (распакуйте, папку `bin` добавьте в PATH).
 2. Установите LivePortrait по инструкции его автора: https://github.com/KwaiVGI/LivePortrait

@@ -27,7 +27,10 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
+try:
+    import tomllib
+except ImportError:          # Python 3.10
+    import tomli as tomllib
 import wave
 from pathlib import Path
 
