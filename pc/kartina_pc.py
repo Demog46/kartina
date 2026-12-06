@@ -308,17 +308,36 @@ class Pipeline:
         return sorted(p for p in self.inbox.iterdir() if p.suffix.lower() in PHOTO_EXT)
 
     @staticmethod
-    def photo_id(p: Path):
-        return hashlib.sha1(p.read_bytes()).hexdigest()[:12]
+    def ready_video(p: Path):
+        """Готовый ролик рядом с фото (например, из «Алисы»): то же имя, .mp4/.mov/.webm."""
+        for ext in (".mp4", ".mov", ".webm", ".MP4", ".MOV"):
+            v = p.with_suffix(ext)
+            if v.exists():
+                return v
+        return None
+
+    @classmethod
+    def photo_id(cls, p: Path):
+        h = hashlib.sha1(p.read_bytes())
+        v = cls.ready_video(p)
+        if v:                                  # появился или сменился ролик — фото обработается заново
+            h.update(v.read_bytes())
+        return h.hexdigest()[:12]
 
     def process(self, photo: Path):
         pid = self.photo_id(photo)
         log(f"Новое фото: {photo.name} (id {pid})")
         d = self.work / pid
         d.mkdir(exist_ok=True)
-        video, music = d / f"video_{self.engine}.mp4", d / "music.wav"
+        ready = self.ready_video(photo)
+        video = d / ("video_ready.mp4" if ready else f"video_{self.engine}.mp4")
+        music = d / "music.wav"
         t0 = time.time()
-        if not video.exists():
+        if ready and not video.exists():
+            log(f"  беру готовый ролик {ready.name}")
+            run([ffmpeg(), "-y", "-i", str(ready), "-an", "-vf", "scale=-2:'min(1280,ih)',format=yuv420p",
+                 "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-movflags", "+faststart", str(video)])
+        elif not video.exists():
             log("  оживляю…")
             self.animate(photo, video, self.cfg["animate"])
         desc = describe(photo) if self.cfg["music"]["engine"] == "musicgen" else photo.stem
@@ -368,7 +387,8 @@ class Pipeline:
                 self.failed.add(pid)
                 log(f"  ОШИБКА с {p.name}: {e}")
         for item in [i for i in self.state["items"] if i["id"] not in present]:
-            log(f"Фото {item['src']} убрано из папки — удаляю из облака")
+            names = {p.name for p in present.values()}
+            log(f"Фото {item['src']}: " + ("старая версия заменена новой" if item["src"] in names else "убрано из папки — удаляю из облака"))
             for kind in ("photo", "video", "music"):
                 self.store.delete(item[kind]["file"])
             shutil.rmtree(self.work / item["id"], ignore_errors=True)
