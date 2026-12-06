@@ -121,6 +121,8 @@ def animate_wan(photo: Path, out: Path, cfg):
     from PIL import Image
     if "wan" not in _models:
         mid = cfg.get("wan_model", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+        if cfg.get("wan_dir") and (Path(cfg["wan_dir"]) / "model_index.json").exists():
+            mid = cfg["wan_dir"]                 # модель, заранее скачанная download_wan.py
         log(f"  загружаю нейросеть видео {mid} (первый раз скачивается ~30 ГБ)…")
         vae = AutoencoderKLWan.from_pretrained(mid, subfolder="vae", torch_dtype=torch.float32)
         pipe = WanImageToVideoPipeline.from_pretrained(mid, vae=vae, torch_dtype=torch.bfloat16)
@@ -271,6 +273,51 @@ class S3Store:
         self.s3.delete_object(Bucket=self.bucket, Key=self._k(name))
 
 
+class BucketInbox:
+    """Входящие фото из облака: всё, что загружено в закрытый бакет (папку inbox), скачивается
+    в локальную папку inbox; удалённое из бакета — удаляется и локально. Дальше работает обычная обработка."""
+    EXT = PHOTO_EXT | {".txt", ".mp4", ".mov", ".webm"}
+
+    def __init__(self, cfg, up, local: Path, state):
+        import boto3
+        self.bucket = cfg["bucket"]
+        self.prefix = cfg.get("prefix", "inbox").strip("/")
+        self.local = local
+        self.state = state                     # имена файлов, пришедших из облака
+        self.s3 = boto3.client("s3", endpoint_url=up.get("endpoint", "https://storage.yandexcloud.net"),
+                               region_name=up.get("region", "ru-central1"),
+                               aws_access_key_id=up["access_key"], aws_secret_access_key=up["secret_key"])
+
+    def sync(self):
+        remote = {}
+        token = None
+        while True:
+            kw = {"Bucket": self.bucket, "Prefix": self.prefix + "/" if self.prefix else ""}
+            if token:
+                kw["ContinuationToken"] = token
+            r = self.s3.list_objects_v2(**kw)
+            for o in r.get("Contents", []):
+                name = o["Key"].rsplit("/", 1)[-1]
+                if name and Path(name).suffix.lower() in self.EXT:
+                    remote[name] = (o["Key"], o["ETag"])
+            if not r.get("IsTruncated"):
+                break
+            token = r["NextContinuationToken"]
+        known = self.state.setdefault("cloud_inbox", {})
+        for name, (key, etag) in remote.items():
+            if known.get(name) != etag or not (self.local / name).exists():
+                log(f"Из облака пришёл файл {name}")
+                tmp = self.local / (name + ".part")
+                self.s3.download_file(self.bucket, key, str(tmp))
+                os.replace(tmp, self.local / name)
+                os.utime(self.local / name, (time.time() - 10, time.time() - 10))   # сразу «докопирован»
+                known[name] = etag
+        for name in [n for n in known if n not in remote]:
+            log(f"Файл {name} удалён из облака — убираю его")
+            (self.local / name).unlink(missing_ok=True)
+            del known[name]
+
+
 # ------------------------------------------------------------------ основной цикл
 class Pipeline:
     def __init__(self, cfg, password):
@@ -300,6 +347,8 @@ class Pipeline:
         self.animate = {"liveportrait": animate_liveportrait, "wan": animate_wan}.get(engine, animate_kenburns)
         self.music = music_musicgen if cfg["music"]["engine"] == "musicgen" else music_test
         self.failed = set()
+        cin = cfg.get("cloud_inbox", {})
+        self.cloud_inbox = BucketInbox(cin, up, self.inbox, self.state) if cin.get("bucket") else None
 
     def save_state(self):
         self.state_file.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), "utf-8")
@@ -368,6 +417,12 @@ class Pipeline:
         log(f"Список в облаке обновлён: {len(items)} фото, версия {version}")
 
     def step(self):
+        if self.cloud_inbox:
+            try:
+                self.cloud_inbox.sync()
+                self.save_state()
+            except Exception as e:
+                log(f"Не удалось проверить облачную папку входящих: {e}")
         changed = False
         present = {}
         for p in self.photos():
