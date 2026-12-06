@@ -18,7 +18,7 @@
    ```
    python -m venv venv
    venv\Scripts\activate
-   pip install torch --index-url https://download.pytorch.org/whl/cu121
+   pip install torch --index-url https://download.pytorch.org/whl/cu128
    pip install -r requirements.txt
    ```
 4. Скопируйте `config.example.toml` в `config.toml` и заполните:

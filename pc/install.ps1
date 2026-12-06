@@ -1,7 +1,9 @@
 ﻿# Установка программы «Говорящая картина» для компьютера (Windows 10/11, видеокарта NVIDIA).
+# Видеокарты RTX 50xx требуют PyTorch с CUDA 12.8 (cu128).
 # Ставит Python 3.10, ffmpeg, Git, нейросеть LivePortrait с весами, PyTorch с CUDA и всё для MusicGen,
 # затем создаёт config.toml. Запуск: двойной щелчок по install.bat. Займёт 20–40 минут, скачает ~8 ГБ.
-$ErrorActionPreference = "Stop"
+# Ошибки внешних программ проверяются по коду возврата (функция Run), а не по выводу в stderr.
+$ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $PC = $PSScriptRoot
 $AI = "C:\AI"
@@ -51,7 +53,7 @@ Step "4/7 Окружение LivePortrait и PyTorch с CUDA (долго)"
 if (-not (Test-Path "$LP\venv\Scripts\python.exe")) { Run $py @("-3.10", "-m", "venv", "$LP\venv") }
 $lpy = "$LP\venv\Scripts\python.exe"
 Run $lpy @("-m", "pip", "install", "--upgrade", "pip")
-Run $lpy @("-m", "pip", "install", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu121")
+Run $lpy @("-m", "pip", "install", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128")
 Run $lpy @("-m", "pip", "install", "-r", "$LP\requirements.txt")
 Run $lpy @("-m", "pip", "install", "huggingface_hub[cli]")
 
@@ -64,7 +66,7 @@ Step "6/7 Окружение программы картины (MusicGen, шиф
 if (-not (Test-Path "$PC\venv\Scripts\python.exe")) { Run $py @("-3.10", "-m", "venv", "$PC\venv") }
 $ppy = "$PC\venv\Scripts\python.exe"
 Run $ppy @("-m", "pip", "install", "--upgrade", "pip")
-Run $ppy @("-m", "pip", "install", "torch", "--index-url", "https://download.pytorch.org/whl/cu121")
+Run $ppy @("-m", "pip", "install", "torch", "--index-url", "https://download.pytorch.org/whl/cu128")
 Run $ppy @("-m", "pip", "install", "-r", "$PC\requirements.txt", "tomli")
 
 Step "7/7 Настройки (config.toml)"
