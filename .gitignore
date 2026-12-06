@@ -1,0 +1,5 @@
+pc/config.toml
+pc/inbox/
+pc/work/
+pc/out/
+__pycache__/

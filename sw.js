@@ -1,13 +1,13 @@
 // Работа картины без интернета. Всё нужное хранится в памяти планшета (Cache Storage):
 // файлы программы, звуки, модели MediaPipe и Vosk, зашифрованный портрет и ролики из облака.
 // Сеть нужна только для первого запуска и обновлений.
-const CACHE = "kartina-v4";
+const CACHE = "kartina-v5";
 const NET_TIMEOUT_MS = 4000;
 
 // Файлы, которые сохраняются сразу при установке (без них картина не запустится).
 const PRECACHE = [
   "./", "index.html", "main.js", "config.js", "gestures.js", "scenario.js", "speech.js",
-  "portrait.js", "cloud.js", "crypto.js", "voice.js", "manifest.webmanifest", "icon-192.png",
+  "portrait.js", "cloud.js", "crypto.js", "voice.js", "app.js", "gallery.js", "manifest.webmanifest", "icon-192.png",
 ];
 // Крупные и неизменяемые файлы: библиотеки и модели — только из памяти, сеть лишь при первой загрузке.
 const STATIC_HOSTS = ["cdn.jsdelivr.net", "storage.googleapis.com"];

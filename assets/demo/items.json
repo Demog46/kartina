@@ -1,0 +1,53 @@
+{
+ "version": "demo-1",
+ "items": [
+  {
+   "id": "demo1",
+   "title": "Демонстрация 1",
+   "photo": {
+    "file": "1.jpg",
+    "ext": "jpg"
+   },
+   "video": {
+    "file": "1.mp4",
+    "ext": "mp4"
+   },
+   "music": {
+    "file": "1.wav",
+    "ext": "wav"
+   }
+  },
+  {
+   "id": "demo2",
+   "title": "Демонстрация 2",
+   "photo": {
+    "file": "2.jpg",
+    "ext": "jpg"
+   },
+   "video": {
+    "file": "2.mp4",
+    "ext": "mp4"
+   },
+   "music": {
+    "file": "2.wav",
+    "ext": "wav"
+   }
+  },
+  {
+   "id": "demo3",
+   "title": "Демонстрация 3",
+   "photo": {
+    "file": "3.jpg",
+    "ext": "jpg"
+   },
+   "video": {
+    "file": "3.mp4",
+    "ext": "mp4"
+   },
+   "music": {
+    "file": "3.wav",
+    "ext": "wav"
+   }
+  }
+ ]
+}

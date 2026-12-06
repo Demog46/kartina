@@ -1,0 +1,228 @@
+// Говорящая картина — галерея оживлённых фото с музыкой (версия для Android-планшета).
+// Фото оживляет компьютер (pc/kartina_pc.py) и кладёт в облако; планшет скачивает и показывает.
+// Камера → MediaPipe (лицо + рука) → жесты; микрофон → Vosk → команды.
+import { CONFIG } from "./config.js";
+import { GestureRecognizer } from "./gestures.js";
+import { Gallery, GalleryView, State, Event } from "./gallery.js";
+import { CloudGallery, LocalGallery, forgetKey } from "./cloud.js";
+import { Voice, HELLO } from "./voice.js";
+
+const $ = id => document.getElementById(id);
+
+// Поле ввода пароля поверх экрана загрузки (нужно один раз на планшете).
+function askPassword(message) {
+  return new Promise(resolve => {
+    const box = $("pass");
+    box.hidden = false;
+    $("pass-msg").textContent = message;
+    const input = $("pass-input");
+    input.value = "";
+    input.focus();
+    box.onsubmit = e => {
+      e.preventDefault();
+      if (!input.value) return;
+      box.hidden = true;
+      $("status").textContent = "Проверяю пароль…";
+      resolve(input.value);
+    };
+  });
+}
+const DEBUG = new URLSearchParams(location.search).has("debug");
+
+// ---------- журнал событий (хранится в памяти браузера, смотреть в режиме ?debug) ----------
+const journal = {
+  log(event, detail = "") {
+    const line = `${new Date().toLocaleString("ru-RU")};${event};${detail}`;
+    try {
+      const all = JSON.parse(localStorage.getItem("journal") || "[]");
+      all.push(line);
+      localStorage.setItem("journal", JSON.stringify(all.slice(-5000)));
+    } catch (e) { /* память недоступна — не страшно */ }
+    if (DEBUG) console.log(line);
+  },
+  csv() {
+    try { return "время;событие;подробности\n" + JSON.parse(localStorage.getItem("journal") || "[]").join("\n"); }
+    catch (e) { return ""; }
+  },
+};
+
+// ---------- присутствие посетителя: лицо или рука в кадре ----------
+class Presence {
+  constructor(cfg) { this.cfg = cfg; this.present = false; this.since = null; this.lastSeen = 0; }
+  // Возвращает Event.ARRIVED / Event.LEFT при смене состояния, иначе null.
+  update(seen, now) {
+    if (seen) this.lastSeen = now;
+    if (!this.present) {
+      if (seen) {
+        this.since ??= now;
+        if (now - this.since >= this.cfg.arrive_hold_s) { this.present = true; this.since = null; return Event.ARRIVED; }
+      } else this.since = null;
+    } else if (now - this.lastSeen > this.cfg.lost_after_s) {
+      this.present = false;
+      return Event.LEFT;
+    }
+    return null;
+  }
+}
+
+async function loadVision() {
+  const mp = CONFIG.mediapipe;
+  const vision = await import(mp.lib);
+  const files = await vision.FilesetResolver.forVisionTasks(mp.wasm);
+  const make = async (Task, model, extra) => {
+    for (const delegate of ["GPU", "CPU"]) {
+      try {
+        return await Task.createFromOptions(files, {
+          baseOptions: { modelAssetPath: model, delegate }, runningMode: "VIDEO", ...extra,
+        });
+      } catch (e) { console.warn(`${delegate} не подошёл`, e); }
+    }
+    throw new Error("не удалось запустить MediaPipe");
+  };
+  const hands = await make(vision.HandLandmarker, mp.hand_model, {
+    numHands: 1,
+    minHandDetectionConfidence: CONFIG.gestures.min_confidence,
+    minHandPresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+  });
+  const faces = await make(vision.FaceDetector, mp.face_model, { minDetectionConfidence: 0.5 });
+  return { hands, faces };
+}
+
+async function startCamera(video) {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+}
+
+let wakeLock = null;
+async function keepScreenOn() {
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (e) { console.warn("wake lock", e); }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") keepScreenOn();
+});
+
+async function main() {
+  const canvas = $("screen"), video = $("camera"), overlay = $("start"), status = $("status");
+  const G = CONFIG.gallery;
+  const view = new GalleryView(canvas);
+  if (G.cloud_url && new URLSearchParams(location.search).has("forgetkey")) await forgetKey();
+  const source = G.cloud_url ? new CloudGallery(G.cloud_url, askPassword) : new LocalGallery(G.demo);
+  const gallery = new Gallery(G, source, view, journal);
+  const recognizer = new GestureRecognizer(CONFIG.gestures);
+  const presence = new Presence(CONFIG.presence);
+  view.resize();
+  window.addEventListener("resize", () => view.resize());
+  const net = () => (navigator.onLine ? "есть" : "нет");
+
+  status.textContent = G.cloud_url ? "Загружаю фото из облака…" : "Загружаю демонстрационные фото…";
+  try {
+    await gallery.refresh();
+    await gallery.go(gallery.index, 0, false);
+  } catch (e) {
+    status.textContent = "Не удалось получить фото: " + e.message + ". Проверьте интернет и адрес облака в config.js";
+    throw e;
+  }
+
+  status.textContent = "Загружаю распознавание жестов и речи…";
+  let voice = null, lastVoice = "";
+  if (CONFIG.voice?.enabled) {
+    voice = new Voice(CONFIG.voice, (cmd, text) => {
+      const now = performance.now() / 1000;
+      lastVoice = text;
+      if (cmd === HELLO) { gallery.onEvent(Event.ARRIVED, now); journal.log("голос", "привет"); }
+      else gallery.onEvent(cmd, now, "голос");
+    });
+    voice.speaking = () => gallery.playing();     // пока играет музыка, нужна фраза «картина, …»
+  }
+  const voiceInit = voice ? voice.init().catch(e => { console.warn("голос", e); journal.log("голос недоступен", e.message); voice = null; }) : null;
+  let vision;
+  try { vision = await loadVision(); }
+  catch (e) { status.textContent = "Ошибка загрузки MediaPipe: " + e.message; throw e; }
+  await voiceInit;
+  status.textContent = "Нажмите на экран, чтобы оживить картину";
+  overlay.classList.add("ready");
+
+  await new Promise(resolve => overlay.addEventListener("click", resolve, { once: true }));
+  overlay.textContent = "Включаю камеру…";
+  try { await document.documentElement.requestFullscreen?.({ navigationUI: "hide" }); } catch (e) {}
+  try { await screen.orientation?.lock?.("portrait"); } catch (e) {}
+  try { gallery.audio.muted = true; await gallery.audio.play(); gallery.audio.pause(); gallery.audio.muted = false; gallery.audio.currentTime = 0; } catch (e) {}
+  await keepScreenOn();
+  try { await startCamera(video); }
+  catch (e) { overlay.textContent = "Нет доступа к камере: разрешите его в настройках Chrome и обновите страницу"; throw e; }
+  if (voice) {
+    try { await voice.start(); }
+    catch (e) { console.warn("микрофон", e); journal.log("микрофон недоступен", e.message); voice = null; }
+  }
+  overlay.remove();
+  journal.log("картина запущена", `сеть: ${net()}; голос: ${voice ? "да" : "нет"}`);
+
+  // Новые фото с компьютера: проверка раз в несколько минут, когда у картины никого нет.
+  setInterval(async () => {
+    if (gallery.state !== State.IDLE) return;
+    try { if (await gallery.refresh()) await gallery.go(gallery.index, performance.now() / 1000, false); }
+    catch (e) { console.warn("обновление не удалось", e); }
+  }, G.update_check_min * 60 * 1000);
+
+  const dbg = DEBUG ? $("debug") : null;
+  if (dbg) {
+    dbg.hidden = false;
+    dbg.append(document.createTextNode(""));
+    const b = document.createElement("button");
+    b.textContent = "Скачать журнал";
+    b.onclick = () => window.downloadJournal();
+    dbg.append(b);
+    video.classList.add("visible");
+    window.kartina = { gallery, Event };          // для проверки из консоли
+  }
+
+  let frame = 0, lastVideoTime = -1, fpsT = performance.now(), fpsN = 0, lastGesture = "", faceSeen = false;
+  const loop = () => {
+    const nowMs = performance.now(), now = nowMs / 1000;
+    if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      frame++;
+      const awake = gallery.state !== State.IDLE;
+      let handLm = null;
+      if (awake) {
+        const r = vision.hands.detectForVideo(video, nowMs);
+        if (r.landmarks && r.landmarks.length) handLm = r.landmarks[0].map(p => ({ x: 1 - p.x, y: p.y }));
+      }
+      if (!awake || frame % 3 === 0) {
+        const r = vision.faces.detectForVideo(video, nowMs);
+        faceSeen = !!(r.detections && r.detections.length);
+      }
+      const ev = presence.update(faceSeen || !!handLm, now);
+      if (ev) gallery.onEvent(ev, now);
+      const g = recognizer.process(handLm, now);
+      if (g) { gallery.onEvent(g, now); lastGesture = g; }
+      fpsN++;
+    }
+    gallery.update(now);
+    view.draw(now, gallery.zoom, gallery.rot, gallery.caption(now));
+    if (dbg && nowMs - fpsT > 1000) {
+      dbg.firstChild.textContent = `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
+      fpsN = 0; fpsT = nowMs;
+    }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+// Кэш для работы без интернета после первого запуска.
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(e => console.warn(e));
+
+window.downloadJournal = () => {
+  const blob = new Blob(["﻿" + journal.csv()], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "journal.csv";
+  a.click();
+};
+
+main().catch(e => console.error(e));

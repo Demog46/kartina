@@ -65,3 +65,67 @@ export async function openCloudPortrait(baseUrl, askPassword) {
   const clips = Object.fromEntries(["idle", "greeting", "farewell"].map(n => [n, clip(n) ? urls[clip(n)] : ""]));
   return { version: manifest.version, src: name => urls[name], clips };
 }
+
+// ---------------------------------------------------------------- галерея (фото, оживлённые на компьютере)
+// В облаке: keyinfo.json, manifest.enc ({version, items: [{id, title, photo, video, music}]})
+// и по три зашифрованных файла на фото. Расшифровываются только нужные сейчас фото.
+const TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp",
+                mp4: "video/mp4", webm: "video/webm", wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4" };
+
+export class CloudGallery {
+  constructor(baseUrl, askPassword) {
+    this.base = baseUrl.replace(/\/$/, "");
+    this.askPassword = askPassword;
+    this.key = null;
+    this.cache = new Map();          // имя файла → адрес blob:
+  }
+
+  // Загружает список фото. Пароль спрашивается только при первом запуске на планшете.
+  async refresh() {
+    const keyinfo = JSON.parse(new TextDecoder().decode(await getBytes(`${this.base}/keyinfo.json`)));
+    const blob = await getBytes(`${this.base}/manifest.enc`);
+    let manifest = null;
+    const saved = this.key ? { key: this.key, salt: keyinfo.salt } : await loadKey();
+    if (saved && saved.salt === keyinfo.salt) {
+      try { manifest = await decryptJSON(saved.key, "manifest.enc", blob); this.key = saved.key; } catch (e) { /* ключ устарел */ }
+    }
+    let message = "Введите пароль картины (один раз)";
+    while (!manifest) {
+      const k = await deriveKey(await this.askPassword(message), fromB64(keyinfo.salt), keyinfo.iterations);
+      try {
+        manifest = await decryptJSON(k, "manifest.enc", blob);
+        this.key = k;
+        await saveKey({ key: k, salt: keyinfo.salt });
+      } catch (e) { message = "Пароль не подошёл. Попробуйте ещё раз"; }
+    }
+    return manifest;
+  }
+
+  async _file(f) {
+    if (!this.cache.has(f.file)) {
+      const data = await decryptBytes(this.key, f.file, await getBytes(`${this.base}/${f.file}`));
+      this.cache.set(f.file, URL.createObjectURL(new Blob([data], { type: TYPES[f.ext] || "application/octet-stream" })));
+    }
+    return this.cache.get(f.file);
+  }
+
+  // Адреса фото, ролика и музыки одного элемента галереи.
+  async item(it) {
+    const [photo, video, music] = await Promise.all([this._file(it.photo), this._file(it.video), this._file(it.music)]);
+    return { photo, video, music };
+  }
+
+  // Освобождает память от файлов, которые не входят в keep (список элементов).
+  trim(keep) {
+    const names = new Set(keep.flatMap(it => [it.photo.file, it.video.file, it.music.file]));
+    for (const [name, url] of this.cache) if (!names.has(name)) { URL.revokeObjectURL(url); this.cache.delete(name); }
+  }
+}
+
+// Галерея без облака (демонстрация): assets/demo/items.json с открытыми файлами.
+export class LocalGallery {
+  constructor(url) { this.url = url; this.dir = url.replace(/[^/]*$/, ""); }
+  async refresh() { const r = await fetch(this.url, { cache: "no-cache" }); return r.json(); }
+  async item(it) { return { photo: this.dir + it.photo.file, video: this.dir + it.video.file, music: this.dir + it.music.file }; }
+  trim() {}
+}

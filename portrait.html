@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>Говорящая картина — портрет</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; user-select: none; }
+  #screen { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  #camera { position: fixed; right: 8px; top: 8px; width: 160px; transform: scaleX(-1); opacity: 0; pointer-events: none; }
+  #camera.visible { opacity: 0.8; }
+  #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+           padding: 24px; color: #f0e6d2; font: 22px/1.4 sans-serif; background: rgba(0,0,0,0.6); }
+  #start.ready { cursor: pointer; }
+  #debug { position: fixed; left: 8px; top: 8px; right: 180px; color: #0f0; font: 14px monospace; background: rgba(0,0,0,0.6); padding: 6px; }
+  #debug button { margin-left: 8px; }
+  #pass { position: fixed; left: 50%; top: 60%; transform: translateX(-50%); width: min(420px, 90vw); z-index: 2;
+          color: #f0e6d2; font: 20px/1.4 sans-serif; text-align: center; }
+  #pass input { width: 100%; box-sizing: border-box; font-size: 22px; padding: 10px; margin: 8px 0; }
+  #pass button { font-size: 20px; padding: 10px 20px; }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<video id="camera" playsinline muted></video>
+<div id="start"><span id="status">Загрузка…</span></div>
+<form id="pass" hidden>
+  <p id="pass-msg"></p>
+  <input id="pass-input" type="password" autocomplete="current-password">
+  <button type="submit">Открыть портрет</button>
+</form>
+<div id="debug" hidden></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

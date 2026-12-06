@@ -1,0 +1,349 @@
+"""Говорящая картина — программа для компьютера.
+
+Следит за папкой inbox: для каждой новой фотографии
+  1) оживляет её нейросетью LivePortrait (или простым «наездом камеры» для проверки),
+  2) генерирует короткую музыку нейросетью MusicGen по описанию фото
+     (описание — из файла «имя.txt» рядом с фото или автоматически нейросетью BLIP),
+  3) шифрует фото, ролик и музыку (AES-256-GCM, ключ из пароля, PBKDF2-SHA-256, 600 000 итераций),
+  4) загружает их в Yandex Object Storage и обновляет зашифрованный список (manifest.enc).
+Планшет раз в несколько минут проверяет список и показывает новые фото.
+Фото, удалённое из inbox, удаляется и из облака.
+
+Запуск:  python kartina_pc.py            (работает постоянно, следит за папкой)
+         python kartina_pc.py --once     (обработать то, что есть, и выйти)
+Пароль:  переменная окружения KARTINA_PASSWORD или ввод при запуске.
+"""
+import argparse
+import base64
+import datetime as dt
+import getpass
+import hashlib
+import json
+import math
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import wave
+from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+HERE = Path(__file__).resolve().parent
+PHOTO_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+MAGIC = b"KRT1"
+ITERATIONS = 600_000
+
+
+def log(*a):
+    print(dt.datetime.now().strftime("%H:%M:%S"), *a, flush=True)
+
+
+# ------------------------------------------------------------------ шифрование (формат как в crypto.js)
+def derive_key(password: str, salt: bytes, iterations: int = ITERATIONS) -> bytes:
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
+    return kdf.derive(password.encode())
+
+
+def encrypt(key: bytes, name: str, data: bytes) -> bytes:
+    iv = os.urandom(12)
+    return MAGIC + iv + AESGCM(key).encrypt(iv, data, name.encode())
+
+
+def decrypt(key: bytes, name: str, blob: bytes) -> bytes:
+    if blob[:4] != MAGIC:
+        raise ValueError("не зашифрованный файл картины")
+    return AESGCM(key).decrypt(blob[4:16], blob[16:], name.encode())
+
+
+# ------------------------------------------------------------------ оживление фото
+def run(cmd, cwd=None):
+    log("  >", " ".join(str(c) for c in cmd))
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise RuntimeError(f"команда завершилась с ошибкой {r.returncode}:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+    return r
+
+
+def ffmpeg():
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        raise RuntimeError("не найден ffmpeg: установите его и добавьте в PATH")
+    return exe
+
+
+def animate_kenburns(photo: Path, out: Path, cfg):
+    """Проверочный режим без нейросети: плавный наезд камеры на фото."""
+    sec, fps = cfg["seconds"], 25
+    n = int(sec * fps)
+    vf = (f"scale=1200:1920:force_original_aspect_ratio=increase,crop=1200:1920,"
+          f"zoompan=z='1+0.08*sin(PI*on/{n})':x='iw/2-(iw/zoom/2)':y='ih/2.6-(ih/zoom/2.6)':d={n}:s=720x1152:fps={fps},"
+          f"format=yuv420p")
+    run([ffmpeg(), "-y", "-loop", "1", "-i", str(photo), "-vf", vf, "-t", str(sec),
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-movflags", "+faststart", str(out)])
+
+
+def animate_liveportrait(photo: Path, out: Path, cfg):
+    """LivePortrait: лицо на фото повторяет мимику из «ведущего» ролика."""
+    lp = Path(cfg["liveportrait_dir"])
+    if not (lp / "inference.py").exists():
+        raise RuntimeError(f"в папке {lp} нет inference.py — укажите путь к LivePortrait в config.toml")
+    driving = Path(cfg["driving_video"])
+    if not driving.is_absolute():
+        driving = lp / driving
+    with tempfile.TemporaryDirectory() as tmp:
+        run([cfg.get("python", sys.executable), "inference.py", "-s", str(photo), "-d", str(driving), "-o", tmp], cwd=lp)
+        vids = [p for p in Path(tmp).glob("*.mp4") if not p.stem.endswith("_concat")]
+        if not vids:
+            raise RuntimeError("LivePortrait не создал ролик")
+        # пережимаем для планшета: H.264, не больше 1080 по высоте, быстрый старт
+        run([ffmpeg(), "-y", "-i", str(vids[0]), "-an", "-vf", "scale=-2:'min(1080,ih)',format=yuv420p",
+             "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-movflags", "+faststart", str(out)])
+
+
+# ------------------------------------------------------------------ описание фото и музыка
+_models = {}
+
+
+def describe(photo: Path) -> str:
+    """Описание фото: из файла «имя.txt» или автоматически нейросетью BLIP."""
+    txt = photo.with_suffix(".txt")
+    if txt.exists():
+        return txt.read_text(encoding="utf-8").strip()
+    from PIL import Image
+    from transformers import BlipForConditionalGeneration, BlipProcessor
+    if "blip" not in _models:
+        log("  загружаю нейросеть описания фото (BLIP)…")
+        name = "Salesforce/blip-image-captioning-base"
+        _models["blip"] = (BlipProcessor.from_pretrained(name), BlipForConditionalGeneration.from_pretrained(name).to(_device()))
+    proc, model = _models["blip"]
+    inputs = proc(Image.open(photo).convert("RGB"), return_tensors="pt").to(_device())
+    return proc.decode(model.generate(**inputs, max_new_tokens=30)[0], skip_special_tokens=True)
+
+
+def _device():
+    try:
+        import torch
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except ImportError:
+        return "cpu"
+
+
+def write_wav(path: Path, samples, rate):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, s)) * 32767)) for s in samples))
+
+
+def music_test(prompt: str, out: Path, cfg):
+    """Проверочный режим без нейросети: простой аккорд с затуханием."""
+    rate, sec = 22050, cfg["seconds"]
+    seed = int(hashlib.md5(prompt.encode()).hexdigest(), 16)
+    base = 196 * 2 ** ((seed % 7) / 12)
+    notes = [base, base * 5 / 4, base * 3 / 2, base * 2]
+    s = []
+    for i in range(int(rate * sec)):
+        t = i / rate
+        k = int(t * 2) % len(notes)
+        env = min(1, t * 4) * min(1, (sec - t) * 2)
+        s.append(0.25 * env * (math.sin(2 * math.pi * notes[k] * t) + 0.5 * math.sin(2 * math.pi * notes[0] / 2 * t)))
+    write_wav(out, s, rate)
+
+
+def music_musicgen(prompt: str, out: Path, cfg):
+    import torch
+    from transformers import AutoProcessor, MusicgenForConditionalGeneration
+    if "musicgen" not in _models:
+        log(f"  загружаю нейросеть музыки ({cfg['musicgen_model']})…")
+        _models["musicgen"] = (AutoProcessor.from_pretrained(cfg["musicgen_model"]),
+                               MusicgenForConditionalGeneration.from_pretrained(cfg["musicgen_model"]).to(_device()))
+    proc, model = _models["musicgen"]
+    text = cfg["prompt_template"].format(description=prompt)
+    log("  музыка по описанию:", text)
+    inputs = proc(text=[text], padding=True, return_tensors="pt").to(_device())
+    tokens = int(min(30, cfg["seconds"]) * 50)          # 50 токенов ≈ 1 с звука
+    with torch.no_grad():
+        audio = model.generate(**inputs, do_sample=True, guidance_scale=3, max_new_tokens=tokens)
+    rate = model.config.audio_encoder.sampling_rate
+    samples = audio[0, 0].float().cpu().numpy()
+    peak = max(1e-6, float(abs(samples).max()))
+    fade = int(rate * 1.5)
+    out_s = []
+    for i, v in enumerate(samples):
+        g = min(1, i / (rate * 0.3), (len(samples) - i) / fade)
+        out_s.append(v / peak * 0.9 * g)
+    write_wav(out, out_s, rate)
+
+
+# ------------------------------------------------------------------ облако
+class FolderStore:
+    """Загрузка в локальную папку (для проверки без облака)."""
+    def __init__(self, cfg):
+        self.root = Path(cfg["folder"]).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def put(self, name, data):
+        (self.root / name).write_bytes(data)
+
+    def delete(self, name):
+        (self.root / name).unlink(missing_ok=True)
+
+
+class S3Store:
+    """Yandex Object Storage (совместим с Amazon S3)."""
+    def __init__(self, cfg):
+        import boto3
+        self.bucket = cfg["bucket"]
+        self.prefix = cfg.get("prefix", "gallery").strip("/")
+        self.s3 = boto3.client("s3", endpoint_url=cfg.get("endpoint", "https://storage.yandexcloud.net"),
+                               region_name=cfg.get("region", "ru-central1"),
+                               aws_access_key_id=cfg["access_key"], aws_secret_access_key=cfg["secret_key"])
+
+    def _k(self, name):
+        return f"{self.prefix}/{name}" if self.prefix else name
+
+    def put(self, name, data):
+        ctype = "application/json" if name.endswith(".json") else "application/octet-stream"
+        self.s3.put_object(Bucket=self.bucket, Key=self._k(name), Body=data, ContentType=ctype,
+                           CacheControl="no-cache")
+
+    def delete(self, name):
+        self.s3.delete_object(Bucket=self.bucket, Key=self._k(name))
+
+
+# ------------------------------------------------------------------ основной цикл
+class Pipeline:
+    def __init__(self, cfg, password):
+        self.cfg = cfg
+        self.inbox = (HERE / cfg["inbox"]).resolve()
+        self.work = (HERE / cfg["work"]).resolve()
+        self.inbox.mkdir(parents=True, exist_ok=True)
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.state_file = self.work / "state.json"
+        self.state = json.loads(self.state_file.read_text("utf-8")) if self.state_file.exists() else {}
+        if "salt" not in self.state:
+            self.state["salt"] = base64.b64encode(os.urandom(16)).decode()
+            self.state["items"] = []
+        self.key = derive_key(password, base64.b64decode(self.state["salt"]))
+        if "check" in self.state:           # проверка, что пароль тот же, что и раньше
+            try:
+                decrypt(self.key, "check", base64.b64decode(self.state["check"]))
+            except Exception:
+                sys.exit("Пароль не совпадает с тем, которым шифровались фото раньше. "
+                         "Введите прежний пароль или удалите папку work, чтобы начать заново.")
+        else:
+            self.state["check"] = base64.b64encode(encrypt(self.key, "check", b"ok")).decode()
+        up = cfg["upload"]
+        self.store = FolderStore(up) if up["mode"] == "folder" else S3Store(up)
+        self.animate = animate_liveportrait if cfg["animate"]["engine"] == "liveportrait" else animate_kenburns
+        self.music = music_musicgen if cfg["music"]["engine"] == "musicgen" else music_test
+        self.failed = set()
+
+    def save_state(self):
+        self.state_file.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), "utf-8")
+
+    def photos(self):
+        return sorted(p for p in self.inbox.iterdir() if p.suffix.lower() in PHOTO_EXT)
+
+    @staticmethod
+    def photo_id(p: Path):
+        return hashlib.sha1(p.read_bytes()).hexdigest()[:12]
+
+    def process(self, photo: Path):
+        pid = self.photo_id(photo)
+        log(f"Новое фото: {photo.name} (id {pid})")
+        d = self.work / pid
+        d.mkdir(exist_ok=True)
+        video, music = d / "video.mp4", d / "music.wav"
+        t0 = time.time()
+        if not video.exists():
+            log("  оживляю…")
+            self.animate(photo, video, self.cfg["animate"])
+        desc = describe(photo) if self.cfg["music"]["engine"] == "musicgen" else photo.stem
+        if not music.exists():
+            log("  сочиняю музыку…")
+            self.music(desc, music, self.cfg["music"])
+        title = photo.stem.replace("_", " ")
+        files = {}
+        for kind, path in (("photo", photo), ("video", video), ("music", music)):
+            name = f"{pid}.{kind}.enc"
+            self.store.put(name, encrypt(self.key, name, path.read_bytes()))
+            files[kind] = {"file": name, "ext": path.suffix.lower().lstrip(".")}
+        item = {"id": pid, "src": photo.name, "title": title, "description": desc, **files,
+                "added": dt.datetime.now().isoformat(timespec="seconds")}
+        self.state["items"] = [i for i in self.state["items"] if i["id"] != pid] + [item]
+        log(f"  готово за {time.time() - t0:.0f} с")
+        return True
+
+    def publish(self):
+        version = dt.datetime.now().isoformat(timespec="seconds")
+        items = [{k: v for k, v in i.items() if k != "src"} for i in self.state["items"]]
+        manifest = {"version": version, "items": items}
+        keyinfo = {"format": "KRT1", "kdf": "PBKDF2-SHA-256", "iterations": ITERATIONS,
+                   "salt": self.state["salt"], "cipher": "AES-256-GCM"}
+        self.store.put("keyinfo.json", json.dumps(keyinfo, indent=1).encode())
+        self.store.put("manifest.enc", encrypt(self.key, "manifest.enc", json.dumps(manifest, ensure_ascii=False).encode()))
+        self.save_state()
+        log(f"Список в облаке обновлён: {len(items)} фото, версия {version}")
+
+    def step(self):
+        changed = False
+        present = {}
+        for p in self.photos():
+            try:
+                if time.time() - p.stat().st_mtime < 2:      # файл ещё копируется
+                    continue
+                present[self.photo_id(p)] = p
+            except OSError:
+                continue
+        known = {i["id"] for i in self.state["items"]}
+        for pid, p in present.items():
+            if pid in known or pid in self.failed:
+                continue
+            try:
+                changed |= self.process(p)
+            except Exception as e:
+                self.failed.add(pid)
+                log(f"  ОШИБКА с {p.name}: {e}")
+        for item in [i for i in self.state["items"] if i["id"] not in present]:
+            log(f"Фото {item['src']} убрано из папки — удаляю из облака")
+            for kind in ("photo", "video", "music"):
+                self.store.delete(item[kind]["file"])
+            shutil.rmtree(self.work / item["id"], ignore_errors=True)
+            self.state["items"].remove(item)
+            changed = True
+        if changed or not self.state_file.exists():
+            self.publish()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=str(HERE / "config.toml"))
+    ap.add_argument("--once", action="store_true", help="обработать папку один раз и выйти")
+    args = ap.parse_args()
+    cfg = tomllib.loads(Path(args.config).read_text("utf-8"))
+    password = os.environ.get("KARTINA_PASSWORD") or getpass.getpass("Пароль картины (не короче 12 символов): ")
+    if len(password) < 12:
+        sys.exit("Пароль слишком короткий")
+    pipe = Pipeline(cfg, password)
+    log(f"Слежу за папкой {pipe.inbox}. Положите туда фото (jpg/png). Ctrl+C — выход.")
+    while True:
+        pipe.step()
+        if args.once:
+            break
+        time.sleep(cfg.get("poll_seconds", 5))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        log("Остановлено.")

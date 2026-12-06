@@ -1,0 +1,30 @@
+# Настройки программы для компьютера. Скопируйте этот файл в config.toml и заполните.
+
+inbox = "inbox"          # сюда класть фотографии (jpg, png)
+work  = "work"           # служебная папка: готовые ролики и музыка, состояние
+poll_seconds = 5         # как часто проверять папку
+
+[animate]
+# "liveportrait" — оживление нейросетью; "kenburns" — простой наезд камеры (для проверки без нейросети)
+engine = "liveportrait"
+liveportrait_dir = "C:/AI/LivePortrait"              # куда скачан LivePortrait
+driving_video = "assets/examples/driving/d6.mp4"     # «ведущий» ролик с мимикой (путь внутри LivePortrait или полный)
+python = "C:/AI/LivePortrait/venv/Scripts/python.exe" # Python, в котором установлен LivePortrait
+seconds = 8              # длина ролика в режиме kenburns
+
+[music]
+# "musicgen" — музыка нейросетью; "test" — простой аккорд (для проверки)
+engine = "musicgen"
+musicgen_model = "facebook/musicgen-small"   # можно "facebook/musicgen-medium", если хватает памяти видеокарты
+seconds = 25             # длина музыки, не больше 30
+# {description} — описание фото: из файла «имя.txt» рядом с фото (лучше по-английски) или автоматически
+prompt_template = "short instrumental piece, cinematic and emotional, evoking: {description}"
+
+[upload]
+# "s3" — Yandex Object Storage; "folder" — локальная папка (для проверки)
+mode = "s3"
+bucket = "kartina-portrait"
+prefix = "gallery"
+access_key = "ВСТАВЬТЕ_ИДЕНТИФИКАТОР_КЛЮЧА"
+secret_key = "ВСТАВЬТЕ_СЕКРЕТНЫЙ_КЛЮЧ"
+folder = "out"           # только для mode = "folder"
