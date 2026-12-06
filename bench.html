@@ -120,13 +120,19 @@ async function music() {
   log("\n=== 3. Музыка нейросетью ===");
   log("Загружаю библиотеку и модель MusicGen small (до 300 МБ, только в первый раз)…");
   const T = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2");
-  const device = navigator.gpu ? "webgpu" : "wasm";
   const t0 = performance.now();
   const tok = await T.AutoTokenizer.from_pretrained("Xenova/musicgen-small");
-  const model = await T.MusicgenForConditionalGeneration.from_pretrained("Xenova/musicgen-small", {
+  const load = device => T.MusicgenForConditionalGeneration.from_pretrained("Xenova/musicgen-small", {
     dtype: { text_encoder: "q8", decoder_model_merged: "q8", encodec_decode: "fp32" },
     device,
   });
+  let device = "webgpu", model;
+  try { model = await load(device); }
+  catch (e) {
+    log("Видеокарта для этой библиотеки недоступна (" + (e.message || e).slice(0, 80) + "). Пробую на процессоре…");
+    device = "wasm";
+    model = await load(device);
+  }
   log(`Модель загружена за ${ms(performance.now() - t0)} (устройство: ${device}).`);
   const inputs = tok("calm nostalgic piano melody, warm, short");
   const TOKENS = 150;                            // ≈ 3 секунды звука (50 токенов = 1 с)
