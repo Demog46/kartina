@@ -61,7 +61,7 @@ export const CONFIG = {
   voice: {
     enabled: true,
     lib: "https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js",
-    model: "assets/vosk/model-ru.tar.gz",
+    model: "https://demog46.github.io/kartina/assets/vosk/model-ru.tar.gz",   // один файл для всех способов открыть картину
     wake_word: "картина",       // пока картина говорит, команды принимаются только после этого слова
     min_confidence: 0.6,
   },
