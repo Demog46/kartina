@@ -124,21 +124,36 @@ export class Gallery {
     this.loading = null;
   }
 
+  // Возвращает действие для картины: null — ничего, "new" — появилось новое фото (показать его),
+  // "ready" — текущее фото только что ожило (перезагрузить и включить музыку), "list" — изменился список.
   async refresh() {
     const m = await this.source.refresh();
-    if (m.version === this.version) return false;
-    const curId = this.items[this.index]?.id;
+    if (m.version === this.version) return null;
+    const old = new Map(this.items.map(it => [it.id, it]));
+    const cur = this.items[this.index];
     this.items = m.items || [];
     this.version = m.version;
-    const i = this.items.findIndex(it => it.id === curId);
-    this.index = i >= 0 ? i : Math.max(0, this.items.length - 1);   // новое фото — показываем последнее добавленное
-    this.journal.log("список фото", `${this.items.length} шт., версия ${m.version}`);
-    return true;
+    const fresh = this.items.filter(it => !old.has(it.id));
+    if (fresh.length) {                      // новое фото — сразу на экран
+      this.index = this.items.indexOf(fresh[fresh.length - 1]);
+      this.journal.log("новое фото", fresh.map(f => f.title).join(", "));
+      return "new";
+    }
+    const i = this.items.findIndex(it => it.id === cur?.id);
+    this.index = i >= 0 ? i : Math.max(0, Math.min(this.index, this.items.length - 1));
+    const now = this.items[this.index];
+    if (now && cur && now.id === cur.id && (cur.status || "ready") !== "ready" && (now.status || "ready") === "ready") {
+      this.journal.log("фото ожило", now.title);
+      return "ready";
+    }
+    return i >= 0 ? null : "list";
   }
+
+  current() { return this.items[this.index]; }
 
   async _slide(it) {
     const u = await this.source.item(it);
-    const [img, video] = await Promise.all([loadImage(u.photo), loadVideo(u.video)]);
+    const [img, video] = await Promise.all([loadImage(u.photo), u.video ? loadVideo(u.video) : null]);
     return { id: it.id, img, video, music: u.music };
   }
 
@@ -156,7 +171,8 @@ export class Gallery {
     this.view.show(slide, performance.now() / 1000);
     this.zoom = 1; this.rot = 0;
     this.audio.pause();
-    this.audio.src = slide.music;
+    if (!slide.music) { this.audio.removeAttribute("src"); music = false; }
+    else this.audio.src = slide.music;
     this.audio.volume = this.cfg.music_volume;
     if (music) this.audio.play().catch(e => console.warn("музыка", e));
     this.captionUntil = performance.now() / 1000 + 6;
@@ -215,6 +231,8 @@ export class Gallery {
 
   update(now) {
     if (this.present) this.lastSeen = now;
+    const cur = this.items[this.index];
+    if (cur && (cur.status || "ready") !== "ready") { this.lastAction = now; }   // пока фото оживает — не листаем
     if (this.state === State.SHOW && now - this.lastSeen > this.cfg.leave_timeout_s) {
       this.journal.log("посетитель ушёл");
       this.state = State.IDLE;
@@ -237,9 +255,14 @@ export class Gallery {
   }
 
   caption(now) {
-    if (!this.items.length) return "Фото пока нет: положите фотографии в папку inbox на компьютере";
-    if (now > this.captionUntil) return null;
+    if (!this.items.length) return "Фото пока нет: положите фотографии в папку на компьютере";
     const it = this.items[this.index];
+    if (it && (it.status || "ready") !== "ready") {
+      const p = Math.round(it.progress || 0);
+      return it.status === "error" ? `«${it.title}»: не удалось оживить — ${it.error || "ошибка"}`
+        : `«${it.title}»: нейросеть оживляет фото… ${p} %${it.stage ? " · " + it.stage : ""}`;
+    }
+    if (now > this.captionUntil) return null;
     const music = this.playing() ? "♪" : "пауза";
     return `${it.title} · ${this.index + 1} из ${this.items.length} · ${music} · ` +
       "влево/вправо — листать, вверх — музыка, вниз — пауза, щипок — приблизить, поворот ладони — повернуть";

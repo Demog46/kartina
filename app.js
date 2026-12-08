@@ -111,7 +111,10 @@ async function main() {
   const G = CONFIG.gallery;
   const view = new GalleryView(canvas);
   if (G.cloud_url && new URLSearchParams(location.search).has("forgetkey")) await forgetKey();
-  const source = G.cloud_url ? new CloudGallery(G.cloud_url, askPassword) : new LocalGallery(G.demo);
+  // Открыто с компьютера-сервера (live_server.py) — фото берутся с него и обновляются «вживую».
+  const LIVE = !/github\.io$/.test(location.hostname) || new URLSearchParams(location.search).has("live");
+  const source = LIVE ? new LocalGallery("gallery/items.json")
+    : G.cloud_url ? new CloudGallery(G.cloud_url, askPassword) : new LocalGallery(G.demo);
   const gallery = new Gallery(G, source, view, journal);
   const recognizer = new GestureRecognizer(CONFIG.gestures);
   const presence = new Presence(CONFIG.presence);
@@ -151,7 +154,15 @@ async function main() {
   overlay.textContent = "Включаю камеру…";
   try { await document.documentElement.requestFullscreen?.({ navigationUI: "hide" }); } catch (e) {}
   try { await screen.orientation?.lock?.("portrait"); } catch (e) {}
-  try { gallery.audio.muted = true; await gallery.audio.play(); gallery.audio.pause(); gallery.audio.muted = false; gallery.audio.currentTime = 0; } catch (e) {}
+  // Разблокировка звука (браузер разрешает его только после касания). Без файла play() ждёт вечно — поэтому тишина.
+  try {
+    const au = gallery.audio, src = au.getAttribute("src");
+    if (!src) au.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+    au.muted = true;
+    await Promise.race([au.play(), new Promise(r => setTimeout(r, 1500))]);
+    au.pause(); au.muted = false; au.currentTime = 0;
+    if (!src) au.removeAttribute("src");
+  } catch (e) {}
   await keepScreenOn();
   try { await startCamera(video); }
   catch (e) { overlay.textContent = "Нет доступа к камере: разрешите его в настройках Chrome и обновите страницу"; throw e; }
@@ -162,12 +173,21 @@ async function main() {
   overlay.remove();
   journal.log("картина запущена", `сеть: ${net()}; голос: ${voice ? "да" : "нет"}`);
 
-  // Новые фото с компьютера: проверка раз в несколько минут, когда у картины никого нет.
+  // Новые фото: с сервера-компьютера — каждые 3 секунды (видно, как фото оживает),
+  // из облака — раз в несколько минут, когда у картины никого нет.
+  let busy = false;
   setInterval(async () => {
-    if (gallery.state !== State.IDLE) return;
-    try { if (await gallery.refresh()) await gallery.go(gallery.index, performance.now() / 1000, false); }
-    catch (e) { console.warn("обновление не удалось", e); }
-  }, G.update_check_min * 60 * 1000);
+    if (busy || (!LIVE && gallery.state !== State.IDLE)) return;
+    busy = true;
+    try {
+      const what = await gallery.refresh();
+      const now = performance.now() / 1000;
+      if (what === "new") await gallery.go(gallery.index, now, (gallery.current()?.status || "ready") === "ready");
+      else if (what === "ready") await gallery.go(gallery.index, now, true);
+      else if (what === "list") await gallery.go(gallery.index, now, false);
+    } catch (e) { console.warn("обновление не удалось", e); }
+    busy = false;
+  }, LIVE ? 3000 : G.update_check_min * 60 * 1000);
 
   const dbg = DEBUG ? $("debug") : null;
   if (dbg) {

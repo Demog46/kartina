@@ -113,7 +113,7 @@ def animate_liveportrait(photo: Path, out: Path, cfg):
 _models = {}
 
 
-def animate_wan(photo: Path, out: Path, cfg):
+def animate_wan(photo: Path, out: Path, cfg, progress=None):
     """Wan 2.2 TI2V-5B: настоящая генерация видео по фото и текстовому описанию движения."""
     import torch
     from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
@@ -144,9 +144,15 @@ def animate_wan(photo: Path, out: Path, cfg):
     frames = (frames - 1) // 4 * 4 + 1                 # модели нужно 4k+1 кадров
     log(f"  видео {w}×{h}, {frames} кадров, {cfg.get('wan_steps', 30)} шагов; описание: {prompt}")
     t0 = time.time()
+    steps = cfg.get("wan_steps", 30)
+
+    def on_step(p, i, t, kw):              # прогресс для страницы картины
+        if progress:
+            progress(i + 1, steps)
+        return kw
     result = pipe(image=img, prompt=prompt, negative_prompt=cfg.get("wan_negative", ""), height=h, width=w,
-                  num_frames=frames, num_inference_steps=cfg.get("wan_steps", 30),
-                  guidance_scale=cfg.get("wan_guidance", 5.0)).frames[0]
+                  num_frames=frames, num_inference_steps=steps,
+                  guidance_scale=cfg.get("wan_guidance", 5.0), callback_on_step_end=on_step).frames[0]
     log(f"  нейросеть видео: {time.time() - t0:.0f} с")
     raw = out.with_suffix(".raw.mp4")
     export_to_video(result, str(raw), fps=24)

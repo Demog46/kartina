@@ -126,6 +126,9 @@ export class CloudGallery {
 export class LocalGallery {
   constructor(url) { this.url = url; this.dir = url.replace(/[^/]*$/, ""); }
   async refresh() { const r = await fetch(this.url, { cache: "no-cache" }); return r.json(); }
-  async item(it) { return { photo: this.dir + it.photo.file, video: this.dir + it.video.file, music: this.dir + it.music.file }; }
+  async item(it) {
+    const u = f => (f && f.file ? this.dir + f.file + (f.v ? "?v=" + f.v : "") : null);
+    return { photo: u(it.photo), video: u(it.video), music: u(it.music) };
+  }
   trim() {}
 }
