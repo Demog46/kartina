@@ -113,26 +113,59 @@ def animate_liveportrait(photo: Path, out: Path, cfg):
 _models = {}
 
 
+def _wan_load(cfg):
+    """Загрузка Wan 2.2 с экономией оперативной памяти: нейросеть видео сразу в видеокарту,
+    текстовый кодировщик T5 (11 ГБ) — в оперативную память только для перевода описания в числа."""
+    import torch
+    from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanTransformer3DModel
+    from transformers import AutoTokenizer, UMT5EncoderModel
+    mid = cfg.get("wan_model", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    if cfg.get("wan_dir") and (Path(cfg["wan_dir"]) / "model_index.json").exists():
+        mid = cfg["wan_dir"]
+    bf16 = torch.bfloat16
+    log("  загружаю нейросеть видео в видеокарту…")
+    try:
+        transformer = WanTransformer3DModel.from_pretrained(mid, subfolder="transformer", torch_dtype=bf16,
+                                                            low_cpu_mem_usage=True, device_map="cuda")
+    except (TypeError, ValueError, NotImplementedError):
+        transformer = WanTransformer3DModel.from_pretrained(mid, subfolder="transformer", torch_dtype=bf16,
+                                                            low_cpu_mem_usage=True).to("cuda")
+    vae_dtype = torch.float32 if cfg.get("wan_vae_fp32") else bf16
+    vae = AutoencoderKLWan.from_pretrained(mid, subfolder="vae", torch_dtype=vae_dtype).to("cuda")
+    try:
+        vae.enable_tiling()
+    except Exception:
+        pass
+    pipe = WanImageToVideoPipeline.from_pretrained(mid, transformer=transformer, vae=vae,
+                                                   text_encoder=None, tokenizer=None, torch_dtype=bf16)
+    log("  загружаю текстовый кодировщик (T5)…")
+    tok = AutoTokenizer.from_pretrained(mid, subfolder="tokenizer")
+    te = UMT5EncoderModel.from_pretrained(mid, subfolder="text_encoder", torch_dtype=bf16, low_cpu_mem_usage=True)
+    te.eval()
+    return {"pipe": pipe, "tok": tok, "te": te}
+
+
+def _t5(m, texts, maxlen=512):
+    import torch
+    inp = m["tok"](texts, padding="max_length", max_length=maxlen, truncation=True, add_special_tokens=True,
+                   return_attention_mask=True, return_tensors="pt")
+    seq = inp.attention_mask.gt(0).sum(dim=1).long()
+    with torch.no_grad():
+        emb = m["te"](inp.input_ids, inp.attention_mask).last_hidden_state
+    emb = [u[:v] for u, v in zip(emb, seq)]
+    emb = torch.stack([torch.cat([u, u.new_zeros(maxlen - u.size(0), u.size(1))]) for u in emb])
+    return emb.to("cuda", torch.bfloat16)
+
+
 def animate_wan(photo: Path, out: Path, cfg, progress=None):
     """Wan 2.2 TI2V-5B: настоящая генерация видео по фото и текстовому описанию движения."""
     import torch
-    from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
     from diffusers.utils import export_to_video
     from PIL import Image
     if "wan" not in _models:
-        mid = cfg.get("wan_model", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
-        if cfg.get("wan_dir") and (Path(cfg["wan_dir"]) / "model_index.json").exists():
-            mid = cfg["wan_dir"]                 # модель, заранее скачанная download_wan.py
-        log(f"  загружаю нейросеть видео {mid} (первый раз скачивается ~30 ГБ)…")
-        vae = AutoencoderKLWan.from_pretrained(mid, subfolder="vae", torch_dtype=torch.float32)
-        pipe = WanImageToVideoPipeline.from_pretrained(mid, vae=vae, torch_dtype=torch.bfloat16)
-        pipe.enable_model_cpu_offload()          # части модели по очереди в видеокарту — помещается в 16 ГБ
-        try:
-            pipe.vae.enable_tiling()             # декодирование кадров кусками, без всплеска памяти в конце
-        except Exception:
-            pass
-        _models["wan"] = pipe
-    pipe = _models["wan"]
+        _models["wan"] = _wan_load(cfg)
+    m = _models["wan"]
+    pipe = m["pipe"]
     img = Image.open(photo).convert("RGB")
     area, mod = cfg.get("wan_max_area", 1280 * 704), 32
     ar = img.height / img.width
@@ -142,15 +175,17 @@ def animate_wan(photo: Path, out: Path, cfg, progress=None):
     prompt = cfg["wan_prompt"].format(description=describe(photo))
     frames = cfg.get("wan_frames", 121)
     frames = (frames - 1) // 4 * 4 + 1                 # модели нужно 4k+1 кадров
-    log(f"  видео {w}×{h}, {frames} кадров, {cfg.get('wan_steps', 30)} шагов; описание: {prompt}")
-    t0 = time.time()
     steps = cfg.get("wan_steps", 30)
+    log(f"  видео {w}×{h}, {frames} кадров, {steps} шагов; описание: {prompt}")
+    pe = _t5(m, [prompt])
+    ne = _t5(m, [cfg.get("wan_negative", "")])
 
     def on_step(p, i, t, kw):              # прогресс для страницы картины
         if progress:
             progress(i + 1, steps)
         return kw
-    result = pipe(image=img, prompt=prompt, negative_prompt=cfg.get("wan_negative", ""), height=h, width=w,
+    t0 = time.time()
+    result = pipe(image=img, prompt_embeds=pe, negative_prompt_embeds=ne, height=h, width=w,
                   num_frames=frames, num_inference_steps=steps,
                   guidance_scale=cfg.get("wan_guidance", 5.0), callback_on_step_end=on_step).frames[0]
     log(f"  нейросеть видео: {time.time() - t0:.0f} с")
