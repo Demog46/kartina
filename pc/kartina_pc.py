@@ -138,15 +138,22 @@ def _wan_load(cfg):
         pass
     pipe = WanImageToVideoPipeline.from_pretrained(mid, transformer=transformer, vae=vae,
                                                    text_encoder=None, tokenizer=None, torch_dtype=bf16)
-    log("  загружаю текстовый кодировщик (T5)…")
     tok = AutoTokenizer.from_pretrained(mid, subfolder="tokenizer")
-    te = UMT5EncoderModel.from_pretrained(mid, subfolder="text_encoder", torch_dtype=bf16, low_cpu_mem_usage=True)
-    te.eval()
-    return {"pipe": pipe, "tok": tok, "te": te}
+    return {"pipe": pipe, "tok": tok, "te": None, "mid": mid}
+
+
+def _t5_load(m):
+    import torch
+    from transformers import UMT5EncoderModel
+    log("  загружаю текстовый кодировщик (T5, ~11 ГБ оперативной памяти)…")
+    m["te"] = UMT5EncoderModel.from_pretrained(m["mid"], subfolder="text_encoder", torch_dtype=torch.bfloat16,
+                                               low_cpu_mem_usage=True).eval()
 
 
 def _t5(m, texts, maxlen=512):
     import torch
+    if m["te"] is None:
+        _t5_load(m)
     inp = m["tok"](texts, padding="max_length", max_length=maxlen, truncation=True, add_special_tokens=True,
                    return_attention_mask=True, return_tensors="pt")
     seq = inp.attention_mask.gt(0).sum(dim=1).long()
@@ -179,6 +186,10 @@ def animate_wan(photo: Path, out: Path, cfg, progress=None):
     log(f"  видео {w}×{h}, {frames} кадров, {steps} шагов; описание: {prompt}")
     pe = _t5(m, [prompt])
     ne = _t5(m, [cfg.get("wan_negative", "")])
+    if not cfg.get("wan_keep_t5", False):      # при 16 ГБ ОЗУ кодировщик держать не стоит — освобождаем
+        import gc
+        m["te"] = None
+        gc.collect()
 
     def on_step(p, i, t, kw):              # прогресс для страницы картины
         if progress:
