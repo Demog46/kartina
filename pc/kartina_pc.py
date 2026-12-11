@@ -223,14 +223,33 @@ def describe(photo: Path) -> str:
     if "blip" not in _models:
         log("  загружаю нейросеть описания фото (BLIP)…")
         name = "Salesforce/blip-image-captioning-base"
-        _models["blip"] = (BlipProcessor.from_pretrained(name), BlipForConditionalGeneration.from_pretrained(name).to(_device()))
+        _models["blip"] = (BlipProcessor.from_pretrained(name), BlipForConditionalGeneration.from_pretrained(name))
     proc, model = _models["blip"]
-    inputs = proc(Image.open(photo).convert("RGB"), return_tensors="pt").to(_device())
-    _desc[photo] = proc.decode(model.generate(**inputs, max_new_tokens=30)[0], skip_special_tokens=True)
+    with on_gpu(model):
+        inputs = proc(Image.open(photo).convert("RGB"), return_tensors="pt").to(_device())
+        _desc[photo] = proc.decode(model.generate(**inputs, max_new_tokens=30)[0], skip_special_tokens=True)
     return _desc[photo]
 
 
 _desc = {}
+
+
+class on_gpu:
+    """Модель в видеокарте только на время работы: иначе нейросети видео не хватает видеопамяти
+    и Windows начинает подкачивать её в обычную память — всё замедляется в десятки раз."""
+    def __init__(self, model):
+        self.model = model
+
+    def __enter__(self):
+        if _device() == "cuda":
+            self.model.to("cuda")
+        return self.model
+
+    def __exit__(self, *a):
+        if _device() == "cuda":
+            import torch
+            self.model.to("cpu")
+            torch.cuda.empty_cache()
 
 
 def _device():
@@ -270,13 +289,13 @@ def music_musicgen(prompt: str, out: Path, cfg):
     if "musicgen" not in _models:
         log(f"  загружаю нейросеть музыки ({cfg['musicgen_model']})…")
         _models["musicgen"] = (AutoProcessor.from_pretrained(cfg["musicgen_model"]),
-                               MusicgenForConditionalGeneration.from_pretrained(cfg["musicgen_model"]).to(_device()))
+                               MusicgenForConditionalGeneration.from_pretrained(cfg["musicgen_model"]))
     proc, model = _models["musicgen"]
     text = cfg["prompt_template"].format(description=prompt)
     log("  музыка по описанию:", text)
     inputs = proc(text=[text], padding=True, return_tensors="pt").to(_device())
     tokens = int(min(30, cfg["seconds"]) * 50)          # 50 токенов ≈ 1 с звука
-    with torch.no_grad():
+    with torch.no_grad(), on_gpu(model):
         audio = model.generate(**inputs, do_sample=True, guidance_scale=3, max_new_tokens=tokens)
     rate = model.config.audio_encoder.sampling_rate
     samples = audio[0, 0].float().cpu().numpy()
