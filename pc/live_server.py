@@ -211,7 +211,18 @@ def main():
     port = int(lc.get("port", 8080))
     srv = ThreadingHTTPServer(("0.0.0.0", port), partial(Handler, web=web, out=live.out))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    log(f"Картина в этой сети: http://{lan_ip()}:{port}/?debug")
+    ips = []
+    try:
+        ips = [a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    ips = list(dict.fromkeys([lan_ip()] + ips))
+    home = [i for i in ips if i.startswith("192.168.") or i.startswith("10.")] or ips
+    for ip in home:
+        log(f"Картина в этой сети: http://{ip}:{port}/?debug")
+    others = [i for i in ips if i not in home and not i.startswith("127.")]
+    if others:
+        log("  (другие адреса компьютера, обычно виртуальные/VPN: " + ", ".join(others) + ")")
     log(f"Кладите фото в папку {live.inbox}")
     if lc.get("tunnel", True):
         threading.Thread(target=tunnel, args=(port, live.out.parent), daemon=True).start()
