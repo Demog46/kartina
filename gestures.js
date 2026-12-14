@@ -70,9 +70,10 @@ export function holdPose(lm) {
   const top = Math.min(...others.map(q => q.y)), bottom = Math.max(...others.map(q => q.y));
   const up = (top - lm[4].y) / palm, down = (lm[4].y - bottom) / palm;
   holdPose.last = { up: +up.toFixed(2), down: +down.toFixed(2), ext: nExt, curled: nCurled };
-  if (nExt === 0 && up > 0.12) return Hold.THUMB_UP;
-  if (nExt === 0 && down > 0.12) return Hold.THUMB_DOWN;
-  const thumbOut = up > -0.05 || down > -0.05 || dist(lm[4], lm[5]) > 0.8 * palm;
+  // Пороги подобраны по журналу планшета: у 👍 кончик выше остальной руки на 0,07–0,2 ладони, у 👎 ниже на 0,2–0,45.
+  if (nExt === 0 && up > 0.04) return Hold.THUMB_UP;
+  if (nExt === 0 && down > 0.1) return Hold.THUMB_DOWN;
+  const thumbOut = up > -0.1 || down > -0.1 || dist(lm[4], lm[5]) > 0.8 * palm;
   if (nCurled === 4 && !thumbOut) return Hold.FIST;
   if (ext[0] && curled[1] && curled[2] && curled[3]) return Hold.POINT;
   if (ext[0] && ext[1] && curled[2] && curled[3]) return Hold.VICTORY;
@@ -123,7 +124,10 @@ export class GestureRecognizer {
     } else {
       this.pose = p; this.poseStart = now; this.poseSeen = now; this.fired = 0;
     }
-    const act = HOLD_ACTION[this.pose];
+    if (this.pose === Hold.THUMB_UP || this.pose === Hold.THUMB_DOWN) this.thumbSeen = now;
+    let act = HOLD_ACTION[this.pose];
+    // Пока поднимают/опускают большой палец, рука проходит через «кулак» — рядом с 👍/👎 кулак не считаем.
+    if (this.pose === Hold.FIST && now - (this.thumbSeen || 0) < 1.5) { act = null; this.poseStart = now; }
     if (!act || now < this.blockedUntil) {
       // Ладонь: кружок заполняется, пока она замирает; полный — можно махать.
       this.hint = this.pose === Hold.PALM || this.armedAt
