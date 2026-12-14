@@ -76,10 +76,19 @@ export class Voice {
     // Человек начал говорить — сразу приглушаем музыку, чтобы она не мешала расслышать команду.
     rec.on("partialresult", msg => {
       const p = (msg.result?.partial || "").replace(/\[unk\]/g, "").trim();
-      if (p) this.onHearing?.(p);
+      if (!p) return;
+      this.onHearing?.(p);
+      // Быстрый отклик: команда выполняется, как только слово распознано целиком,
+      // не дожидаясь паузы после фразы (Vosk ждёт тишину ~0,5–1 с). Итоговый результат той же фразы пропускаем.
+      const cmd = parseCommand(p, { wake: this.cfg.wake_word, speaking: this.cfg.wake_required && this.speaking() });
+      if (cmd && p !== this.firedPartial) {
+        this.firedPartial = p;
+        this.onHeard?.(p + " (сразу)", 1, cmd);
+        this.onCommand(cmd, p);
+      }
     });
     const src = ctx.createMediaStreamSource(stream);
-    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const node = ctx.createScriptProcessor(2048, 1, 1);
     node.onaudioprocess = e => { try { rec.acceptWaveform(e.inputBuffer); } catch (err) { console.warn(err); } };
     src.connect(node);
     node.connect(ctx.destination);
@@ -92,7 +101,9 @@ export class Voice {
     // Отбрасываем неуверенно распознанные слова.
     const conf = r.result && r.result.length ? Math.min(...r.result.map(w => w.conf ?? 1)) : 1;
     const text = r.text.replace(/\[unk\]/g, "").trim();
-    if (!text) return;
+    const already = this.firedPartial;
+    this.firedPartial = null;
+    if (!text || text === already) return;     // эту команду уже выполнили по промежуточному результату
     // Музыка у картины без слов, поэтому слово «картина» не обязательно (настройка wake_required).
     const cmd = conf < this.cfg.min_confidence ? null
       : parseCommand(text, { wake: this.cfg.wake_word, speaking: this.cfg.wake_required && this.speaking() });
