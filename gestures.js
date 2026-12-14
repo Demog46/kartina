@@ -100,7 +100,15 @@ export class GestureRecognizer {
     const c = this.cfg;
     if (!lm) {
       if (now - this.poseSeen > c.hold_gap_s) { this.pose = null; this.hint = null; }
-      if (this.track.length && now - this.track[this.track.length - 1].t > c.hold_gap_s) { this.track = []; this.armedAt = 0; }
+      // Быстрый взмах смазывает руку, и камера её теряет. Если рука после взвода успела
+      // заметно сдвинуться в сторону и пропала — это взмах в ту сторону.
+      if (this.armedAt && this.track.length && now >= this.blockedUntil) {
+        const last = this.track[this.track.length - 1];
+        const dx = last.x - this.armX, dy = last.y - this.armY;
+        if (Math.abs(dx) > c.swipe_exit_dx && Math.abs(dy) < Math.abs(dx) * 0.8) return this._fireSwipe(dx > 0 ? Gesture.RIGHT : Gesture.LEFT, now);
+      }
+      const lastT = this.track.length ? this.track[this.track.length - 1].t : 0;
+      if (lastT && now - lastT > c.swipe_max_time_s) { this.track = []; this.armedAt = 0; }
       return null;
     }
     const p = holdPose(lm);
@@ -116,7 +124,12 @@ export class GestureRecognizer {
       this.pose = p; this.poseStart = now; this.poseSeen = now; this.fired = 0;
     }
     const act = HOLD_ACTION[this.pose];
-    if (!act || now < this.blockedUntil) { this.hint = this.pose === Hold.PALM ? { pose: Hold.PALM, progress: this.armedAt ? 1 : 0 } : null; return null; }
+    if (!act || now < this.blockedUntil) {
+      // Ладонь: кружок заполняется, пока она замирает; полный — можно махать.
+      this.hint = this.pose === Hold.PALM || this.armedAt
+        ? { pose: Hold.PALM, progress: this.armedAt ? 1 : Math.min(0.9, (now - this.poseStart) / c.swipe_arm_s) } : null;
+      return null;
+    }
     const held = now - this.poseStart;
     // Кулак легко сделать нечаянно — его держать дольше; громкость — быстрее.
     const need = c.hold_s * (this.pose === Hold.FIST ? 1.5 : REPEATING.has(this.pose) ? 0.6 : 1);
@@ -128,6 +141,12 @@ export class GestureRecognizer {
       return act;
     }
     return null;
+  }
+
+  _fireSwipe(g, now) {
+    this.armedAt = 0; this.track = []; this.blockedUntil = now + this.cfg.cooldown_s;
+    this.pose = null; this.hint = null;
+    return g;
   }
 
   _swipe(lm, p, now) {
@@ -152,12 +171,7 @@ export class GestureRecognizer {
     }
     // Взведено: ждём движения в сторону не дольше swipe_max_time_s после того, как рука сдвинулась.
     const dx = x - this.armX, dy = y - this.armY;
-    if (Math.abs(dx) > c.swipe_min_dx && Math.abs(dy) < Math.abs(dx) * 0.6) {
-      const g = dx > 0 ? Gesture.RIGHT : Gesture.LEFT;
-      this.armedAt = 0; this.track = []; this.blockedUntil = now + c.cooldown_s;
-      this.pose = null; this.hint = null;
-      return g;
-    }
+    if (Math.abs(dx) > c.swipe_min_dx && Math.abs(dy) < Math.abs(dx) * 0.8) return this._fireSwipe(dx > 0 ? Gesture.RIGHT : Gesture.LEFT, now);
     const moved = Math.hypot(dx, dy) > c.still_max;
     if (!moved) { this.armedAt = now; this.armX = x; this.armY = y; }          // всё ещё держит — взвод продлевается
     else if (now - this.armedAt > c.swipe_max_time_s) this.armedAt = 0;        // медленно повёл руку — это не взмах
