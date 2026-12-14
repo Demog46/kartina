@@ -4,7 +4,7 @@ import { Gesture } from "./gestures.js";
 
 export const State = { IDLE: "ожидание", SHOW: "показ" };
 export const Event = { ARRIVED: "посетитель подошёл", LEFT: "посетитель отошёл" };
-const ZOOMS = [1, 1.25, 1.5, 2];
+const ZOOMS = [1, 1.5, 2];
 
 function loadImage(src) {
   return new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error("фото не загрузилось")); i.src = src; });
@@ -125,6 +125,9 @@ export class Gallery {
     this.zoom = 1;
     this.rot = 0;
     this.captionUntil = 0;
+    this.flash = null;             // короткая крупная надпись о выполненной команде
+    this.volume = 1;               // громкость, которую выбрал посетитель (0…1), умножается на music_volume
+    try { const v = parseFloat(localStorage.getItem("volume")); if (v >= 0 && v <= 1) this.volume = v; } catch (e) {}
     this.audio = new Audio();
     this.audio.preload = "auto";
     this.loading = null;
@@ -179,7 +182,7 @@ export class Gallery {
     this.audio.pause();
     if (!slide.music) { this.audio.removeAttribute("src"); music = false; }
     else this.audio.src = slide.music;
-    this.audio.volume = this.cfg.music_volume;
+    this.audio.volume = this.vol();
     if (music) this.audio.play().catch(e => console.warn("музыка", e));
     this.captionUntil = performance.now() / 1000 + 6;
     this.lastAction = performance.now() / 1000;
@@ -188,6 +191,15 @@ export class Gallery {
     const near = [-1, 0, 1].map(d => this.items[(this.index + d + n) % n]);
     this.source.trim(near);
     near.forEach(x => x !== it && this.source.item(x).catch(() => {}));
+  }
+
+  vol() { return this.cfg.music_volume * this.volume; }
+
+  _setVolume(v, now) {
+    this.volume = Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;
+    this.audio.volume = this.vol();
+    try { localStorage.setItem("volume", String(this.volume)); } catch (e) {}
+    this.flash = { text: `${this.volume ? "🔊" : "🔇"} громкость ${Math.round(this.volume * 100)} %`, until: now + 1.5 };
   }
 
   playing() { return !this.audio.paused && !this.audio.ended; }
@@ -206,7 +218,7 @@ export class Gallery {
         this.state = State.SHOW;
         this.journal.log("посетитель подошёл");
         this.audio.currentTime = 0;
-        this.audio.volume = this.cfg.music_volume;
+        this.audio.volume = this.vol();
         this.audio.play().catch(() => {});
         this.captionUntil = now + 6;
         this.lastAction = now;
@@ -219,8 +231,18 @@ export class Gallery {
     this.lastSeen = now;
     this.lastAction = now;
     if (this.state === State.IDLE) this.state = State.SHOW;
-    if (ev !== Gesture.DOWN) this.userPaused = false;
+    if (ev === Gesture.PLAY_PAUSE) ev = this.playing() ? Gesture.DOWN : Gesture.UP;
+    if (ev !== Gesture.DOWN && ev !== Gesture.VOL_UP && ev !== Gesture.VOL_DOWN) this.userPaused = false;
+    const FLASH = { [Gesture.RIGHT]: "▶ дальше", [Gesture.LEFT]: "◀ назад", [Gesture.UP]: "♪ музыка", [Gesture.DOWN]: "⏸ пауза",
+      [Gesture.ZOOM_IN]: "🔍 ближе", [Gesture.ZOOM_OUT]: "🔍 дальше", [Gesture.ROTATE]: "↻ поворот" };
+    if (FLASH[ev]) this.flash = { text: FLASH[ev], until: now + 1.2 };
+    const step = this.cfg.volume_step ?? 0.15;
     switch (ev) {
+      case Gesture.VOL_UP:
+        this._setVolume(this.volume + step, now);
+        if (this.audio.paused && !this.userPaused) this.audio.play().catch(() => {});
+        return;
+      case Gesture.VOL_DOWN: this._setVolume(this.volume - step, now); return;
       case Gesture.RIGHT: return this.go(this.index + 1, now, true);
       case Gesture.LEFT: return this.go(this.index - 1, now, true);
       case Gesture.UP:
@@ -229,7 +251,12 @@ export class Gallery {
         this.captionUntil = now + 4;
         return;
       case Gesture.DOWN: this.audio.pause(); this.userPaused = true; this.captionUntil = now + 4; return;
-      case Gesture.ZOOM_IN: this.zoom = ZOOMS[Math.min(ZOOMS.length - 1, ZOOMS.indexOf(this.zoom) + 1)]; return;
+      case Gesture.ZOOM_IN: {             // по кругу: на максимуме — обратно к целому фото
+        const i = ZOOMS.indexOf(this.zoom) + 1;
+        this.zoom = ZOOMS[i >= ZOOMS.length ? 0 : i];
+        this.flash = { text: this.zoom === 1 ? "🔍 целиком" : `🔍 ×${this.zoom}`, until: now + 1.2 };
+        return;
+      }
       case Gesture.ZOOM_OUT: this.zoom = ZOOMS[Math.max(0, ZOOMS.indexOf(this.zoom) - 1)]; return;
       case Gesture.ROTATE: this.rot += 90; return;
     }
@@ -271,6 +298,6 @@ export class Gallery {
     if (now > this.captionUntil) return null;
     const music = this.playing() ? "♪" : "пауза";
     return `${it.title} · ${this.index + 1} из ${this.items.length} · ${music} · ` +
-      "влево/вправо — листать, вверх — музыка, вниз — пауза, щипок — приблизить, поворот ладони — повернуть";
+      "✋ замри и махни — листать · 👍/👎 — громче/тише · ✊ — пауза · ☝️ — ближе · ✌️ — повернуть";
   }
 }

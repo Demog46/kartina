@@ -1,11 +1,13 @@
 // Распознавание жестов по 21 ключевой точке руки MediaPipe Hand Landmarker.
 // Координаты x уже отражены (1 - x), чтобы «вправо» было вправо для посетителя.
 //
-// Семь жестов:
-//   вверх / вниз / влево / вправо — быстрое движение открытой ладонью в эту сторону;
-//   увеличить — развести большой и указательный пальцы (остальные согнуты);
-//   уменьшить — свести большой и указательный пальцы;
-//   повернуть — повернуть открытую ладонь на месте, как ручку громкости.
+// Жесты подобраны так, чтобы их нельзя было сделать случайно:
+//   листать        — показать открытую ладонь, задержать на миг и резко махнуть вправо/влево;
+//   громче / тише  — большой палец вверх / вниз (держать: громкость меняется ступенями);
+//   пауза/музыка   — кулак, подержать 1 секунду;
+//   приблизить     — один указательный палец, подержать (по кругу: ×1 → ×1,5 → ×2 → ×1);
+//   повернуть      — «викторию» (два пальца), подержать.
+// Пока жест держится, на экране заполняется кружок — видно, что картина его поняла.
 
 export const Pose = { PALM: "PALM", PINCH: "PINCH", FIST: "FIST", OTHER: "OTHER" };
 export const Gesture = {
@@ -16,7 +18,18 @@ export const Gesture = {
   ZOOM_IN: "увеличить",
   ZOOM_OUT: "уменьшить",
   ROTATE: "повернуть",
+  VOL_UP: "громче",
+  VOL_DOWN: "тише",
+  PLAY_PAUSE: "музыка/пауза",
 };
+
+// Статичные позы руки, которые нужно подержать.
+export const Hold = { THUMB_UP: "👍", THUMB_DOWN: "👎", FIST: "✊", POINT: "☝️", VICTORY: "✌️", PALM: "✋" };
+const HOLD_ACTION = {
+  [Hold.THUMB_UP]: Gesture.VOL_UP, [Hold.THUMB_DOWN]: Gesture.VOL_DOWN, [Hold.FIST]: Gesture.PLAY_PAUSE,
+  [Hold.POINT]: Gesture.ZOOM_IN, [Hold.VICTORY]: Gesture.ROTATE,
+};
+const REPEATING = new Set([Hold.THUMB_UP, Hold.THUMB_DOWN]);
 
 const TIPS = [8, 12, 16, 20];   // кончики указательного, среднего, безымянного, мизинца
 const PIPS = [6, 10, 14, 18];   // их межфаланговые суставы
@@ -44,78 +57,108 @@ export const pinchRatio = lm => dist(lm[4], lm[8]) / Math.max(dist(lm[0], lm[9])
 // Наклон ладони: угол направления «запястье → основание среднего пальца», в градусах.
 export const handAngle = lm => Math.atan2(lm[9].x - lm[0].x, -(lm[9].y - lm[0].y)) * 180 / Math.PI;
 
-export class GestureRecognizer {
-  static WINDOW_S = 1.5;   // длина буфера траектории
+// Какая статичная поза у руки (или null). Размеры — в длинах ладони, поэтому не зависят от расстояния до камеры.
+export function holdPose(lm) {
+  const palm = Math.max(dist(lm[0], lm[9]), 1e-6);
+  const wrist = lm[0];
+  const ext = TIPS.map((t, i) => dist(lm[t], wrist) > 1.15 * dist(lm[PIPS[i]], wrist));       // палец выпрямлен
+  const curled = TIPS.map((t, i) => dist(lm[t], wrist) < 1.05 * dist(lm[PIPS[i]], wrist));  // палец согнут
+  // Большой палец отставлен: он длинный (кончик далеко от основания) и не лежит на согнутых пальцах, как в кулаке.
+  const thumbOut = dist(lm[4], lm[2]) > 0.6 * palm && dist(lm[4], wrist) > dist(lm[3], wrist) &&
+    Math.min(dist(lm[4], lm[6]), dist(lm[4], lm[10]), dist(lm[4], lm[7])) > 0.4 * palm;
+  const nExt = ext.filter(Boolean).length, nCurled = curled.filter(Boolean).length;
+  if (nCurled === 4 && thumbOut) {
+    const dy = (lm[4].y - lm[2].y) / palm;           // y растёт вниз
+    if (dy < -0.5) return Hold.THUMB_UP;
+    if (dy > 0.5) return Hold.THUMB_DOWN;
+    return null;                                     // палец вбок — ничего
+  }
+  if (nCurled === 4 && !thumbOut) return Hold.FIST;
+  if (ext[0] && curled[1] && curled[2] && curled[3]) return Hold.POINT;
+  if (ext[0] && ext[1] && curled[2] && curled[3]) return Hold.VICTORY;
+  if (nExt === 4) return Hold.PALM;
+  return null;
+}
 
+export class GestureRecognizer {
   constructor(cfg) {
     this.cfg = cfg;
-    this.track = [];
+    this.track = [];          // последние положения открытой ладони — для взмаха
+    this.pose = null;         // поза, которую сейчас держат
+    this.poseStart = 0;
+    this.poseSeen = 0;        // когда поза последний раз была видна (короткие сбои распознавания прощаем)
+    this.fired = 0;           // когда сработала (для повторов громкости)
+    this.armedAt = 0;         // ладонь замерла — можно махать
     this.blockedUntil = 0;
+    this.hint = null;         // { pose, progress } — для подсказки на экране
   }
 
-  reset() { this.track = []; }
+  reset() { this.track = []; this.pose = null; this.hint = null; this.armedAt = 0; }
 
   // lm — массив из 21 точки {x, y} или null, если руки нет. now — секунды.
   process(lm, now) {
-    if (!lm) { this.track = []; return null; }
-    const [pose, nExt] = classifyPose(lm);
-    const prev = this.track[this.track.length - 1];
-    let angle = handAngle(lm);
-    if (prev) angle = prev.angle + ((angle - prev.angle + 540) % 360) - 180;   // без скачка через ±180°
-    this.track.push({ t: now, x: lm[0].x, y: lm[0].y, pose, nExt, pinch: pinchRatio(lm), angle });
-    while (now - this.track[0].t > GestureRecognizer.WINDOW_S) this.track.shift();
-    if (now < this.blockedUntil) return null;
-    const g = this._swipe(now) || this._rotate(now) || this._pinch(now);
-    if (g) {
-      this.blockedUntil = now + this.cfg.cooldown_s;
-      this.track = [];
+    const c = this.cfg;
+    if (!lm) {
+      if (now - this.poseSeen > c.hold_gap_s) { this.pose = null; this.hint = null; }
+      if (this.track.length && now - this.track[this.track.length - 1].t > c.hold_gap_s) { this.track = []; this.armedAt = 0; }
+      return null;
     }
-    return g;
-  }
+    const p = holdPose(lm);
 
-  _recent(maxAge, now) { return this.track.filter(p => now - p.t <= maxAge); }
+    // 1) Взмах открытой ладонью: сначала ладонь замирает (≥ swipe_arm_s), потом резкое движение в сторону.
+    const g = this._swipe(lm, p, now);
+    if (g) return g;
 
-  // Вверх, вниз, влево, вправо: запястье открытой ладони быстро смещается в одну сторону.
-  _swipe(now) {
-    const last = this.track[this.track.length - 1];
-    const recent = this._recent(this.cfg.swipe_max_time_s, now);
-    // На ходу ладонь смазывается и не всегда распознаётся как открытая — хватит половины кадров.
-    if (recent.filter(p => p.pose === Pose.PALM).length * 2 < recent.length) return null;
-    const opposite = { [Gesture.LEFT]: Gesture.RIGHT, [Gesture.RIGHT]: Gesture.LEFT, [Gesture.UP]: Gesture.DOWN, [Gesture.DOWN]: Gesture.UP };
-    for (const p of recent) {
-      const dx = last.x - p.x, dy = last.y - p.y;
-      let g = null;
-      if (Math.abs(dx) > this.cfg.swipe_min_dx && Math.abs(dy) < Math.abs(dx) * 0.7) g = dx > 0 ? Gesture.RIGHT : Gesture.LEFT;
-      else if (Math.abs(dy) > this.cfg.swipe_min_dy && Math.abs(dx) < Math.abs(dy) * 0.7) g = dy < 0 ? Gesture.UP : Gesture.DOWN;   // в кадре y растёт вниз
-      if (!g) continue;
-      // Рука возвращается после взмаха — это не новый жест.
-      if (this.lastSwipe && this.lastSwipe.g === opposite[g] && now - this.lastSwipe.t < (this.cfg.swipe_back_s ?? 1.5)) return null;
-      this.lastSwipe = { g, t: now };
-      return g;
+    // 2) Статичные позы: надо подержать hold_s, затем срабатывает (громкость — повторяется).
+    if (p === this.pose || (p === null && now - this.poseSeen < c.hold_gap_s)) {
+      if (p) this.poseSeen = now;
+    } else {
+      this.pose = p; this.poseStart = now; this.poseSeen = now; this.fired = 0;
+    }
+    const act = HOLD_ACTION[this.pose];
+    if (!act || now < this.blockedUntil) { this.hint = this.pose === Hold.PALM ? { pose: Hold.PALM, progress: this.armedAt ? 1 : 0 } : null; return null; }
+    const held = now - this.poseStart;
+    this.hint = { pose: this.pose, progress: Math.min(1, held / c.hold_s) };
+    if (held < c.hold_s) return null;
+    if (!this.fired || (REPEATING.has(this.pose) && now - this.fired >= c.repeat_s)) {
+      if (!this.fired && !REPEATING.has(this.pose)) this.blockedUntil = now + c.cooldown_s;
+      this.fired = now;
+      return act;
     }
     return null;
   }
 
-  // Повернуть: ладонь поворачивается на угол больше порога, а запястье почти не двигается.
-  _rotate(now) {
-    const pts = this._recent(this.cfg.rotate_max_time_s, now).filter(p => p.nExt >= 3);
-    if (pts.length < 5) return null;
-    const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-    if (Math.max(...xs) - Math.min(...xs) > this.cfg.still_max || Math.max(...ys) - Math.min(...ys) > this.cfg.still_max) return null;
-    const turn = pts[pts.length - 1].angle - pts[0].angle;
-    return Math.abs(turn) >= this.cfg.rotate_min_deg ? Gesture.ROTATE : null;
-  }
+  _swipe(lm, p, now) {
+    const c = this.cfg;
+    const x = lm[0].x, y = lm[0].y, palm = dist(lm[0], lm[9]);
+    // Во время взмаха ладонь смазывается — точки берём, даже если поза не распознана как ладонь.
+    if (p !== Hold.PALM && p !== null && !this.armedAt) { this.track = []; return null; }
+    this.track.push({ t: now, x, y, palm: p === Hold.PALM });
+    while (this.track.length && now - this.track[0].t > 1.2) this.track.shift();
+    if (now < this.blockedUntil) return null;
 
-  // Увеличить / уменьшить: раствор «щипка» меняется от сведённого к разведённому или обратно.
-  _pinch(now) {
-    const pts = this._recent(this.cfg.pinch_max_time_s, now).filter(p => p.pose === Pose.PINCH);
-    if (pts.length < 4) return null;
-    const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-    if (Math.max(...xs) - Math.min(...xs) > this.cfg.still_max || Math.max(...ys) - Math.min(...ys) > this.cfg.still_max) return null;
-    const first = pts[0].pinch, last = pts[pts.length - 1].pinch;
-    const { pinch_closed: closed, pinch_open: open } = this.cfg;
-    if (first < closed && last > open) return Gesture.ZOOM_IN;
-    if (first > open && last < closed) return Gesture.ZOOM_OUT;
+    if (!this.armedAt) {
+      // Взвод: ладонь видна и почти неподвижна swipe_arm_s секунд.
+      const still = this.track.filter(q => now - q.t <= c.swipe_arm_s);
+      if (still.length >= 3 && still.every(q => q.palm) && now - still[0].t >= c.swipe_arm_s * 0.8) {
+        const xs = still.map(q => q.x), ys = still.map(q => q.y);
+        if (Math.max(...xs) - Math.min(...xs) < c.still_max && Math.max(...ys) - Math.min(...ys) < c.still_max) {
+          this.armedAt = now; this.armX = x; this.armY = y; this.armPalm = palm;
+        }
+      }
+      return null;
+    }
+    // Взведено: ждём движения в сторону не дольше swipe_max_time_s после того, как рука сдвинулась.
+    const dx = x - this.armX, dy = y - this.armY;
+    if (Math.abs(dx) > c.swipe_min_dx && Math.abs(dy) < Math.abs(dx) * 0.6) {
+      const g = dx > 0 ? Gesture.RIGHT : Gesture.LEFT;
+      this.armedAt = 0; this.track = []; this.blockedUntil = now + c.cooldown_s;
+      this.pose = null; this.hint = null;
+      return g;
+    }
+    const moved = Math.hypot(dx, dy) > c.still_max;
+    if (!moved) { this.armedAt = now; this.armX = x; this.armY = y; }          // всё ещё держит — взвод продлевается
+    else if (now - this.armedAt > c.swipe_max_time_s) this.armedAt = 0;        // медленно повёл руку — это не взмах
     return null;
   }
 }

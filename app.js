@@ -31,6 +31,21 @@ const DEBUG = new URLSearchParams(location.search).has("debug");
 
 // ---------- журнал на компьютер-сервер (только в режиме live: там есть адрес /log) ----------
 let lastStatT = 0, handFrames = 0;
+
+// Подсказка: кружок с позой руки заполняется, пока жест держат; крупная надпись — команда выполнена.
+let hintKey = "", flashText = "";
+function showFeedback(hint, flash, now) {
+  const h = document.getElementById("hint"), f = document.getElementById("flash");
+  if (!h || !f) return;
+  const key = hint ? hint.pose + Math.round(hint.progress * 20) : "";
+  if (key !== hintKey) {
+    hintKey = key;
+    h.style.display = hint ? "flex" : "none";
+    if (hint) { h.firstChild.textContent = hint.pose; h.style.setProperty("--p", hint.progress); }
+  }
+  const t = flash && now < flash.until ? flash.text : "";
+  if (t !== flashText) { flashText = t; if (t) f.textContent = t; f.classList.toggle("on", !!t); }
+}
 const SEND_LOG = !/github\.io$/.test(location.hostname);
 function sendLog(line) {
   if (!SEND_LOG) return;
@@ -166,7 +181,7 @@ async function main() {
       if (au.paused) return;
       au.volume = Math.min(au.volume, CONFIG.voice.duck_volume ?? 0.15);
       clearTimeout(duckTimer);
-      duckTimer = setTimeout(() => { au.volume = G.music_volume; }, (CONFIG.voice.duck_s ?? 2.5) * 1000);
+      duckTimer = setTimeout(() => { au.volume = gallery.vol(); }, (CONFIG.voice.duck_s ?? 2.5) * 1000);
     };
     voice.onHeard = (text, conf, cmd) => journal.log("услышал", `${text} (уверенность ${conf.toFixed(2)}) → ${cmd || "не команда"}`);
   }
@@ -268,6 +283,7 @@ async function main() {
       fpsN++;
     }
     gallery.update(now);
+    showFeedback(recognizer.hint, gallery.flash, now);
     view.draw(now, gallery.zoom, gallery.rot, gallery.caption(now));
     if (dbg && nowMs - fpsT > 1000) {
       const st = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · рука в кадре: ${handFrames} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;

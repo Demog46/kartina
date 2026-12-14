@@ -12,6 +12,8 @@ export const COMMANDS = {
   [Gesture.ZOOM_IN]: ["ближе", "увеличь"],
   [Gesture.ZOOM_OUT]: ["отдали", "уменьши"],
   [Gesture.ROTATE]: ["поверни", "переверни", "вращай"],
+  [Gesture.VOL_UP]: ["громче", "погромче"],
+  [Gesture.VOL_DOWN]: ["тише", "потише"],
 };
 export const HELLO = "привет";
 const HELLO_WORDS = ["привет", "здравствуй", "здравствуйте"];

@@ -21,6 +21,13 @@
           color: #f0e6d2; font: 20px/1.4 sans-serif; text-align: center; }
   #pass input { width: 100%; box-sizing: border-box; font-size: 22px; padding: 10px; margin: 8px 0; }
   #pass button { font-size: 20px; padding: 10px 20px; }
+  #hint { position: fixed; left: 50%; bottom: 6vh; transform: translateX(-50%); width: 15vmin; height: 15vmin; border-radius: 50%;
+          display: none; align-items: center; justify-content: center; font-size: 8vmin; pointer-events: none;
+          background: conic-gradient(rgba(240,230,210,0.95) calc(var(--p) * 360deg), rgba(240,230,210,0.2) 0); }
+  #hint span { width: 82%; height: 82%; border-radius: 50%; background: rgba(0,0,0,0.65); display: flex; align-items: center; justify-content: center; }
+  #flash { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); padding: 2vmin 5vmin; border-radius: 3vmin;
+           background: rgba(0,0,0,0.6); color: #f0e6d2; font: bold 7vmin sans-serif; opacity: 0; transition: opacity 0.25s; pointer-events: none; white-space: nowrap; }
+  #flash.on { opacity: 1; }
 </style>
 </head>
 <body>
@@ -33,6 +40,8 @@
   <button type="submit">Открыть картину</button>
 </form>
 <div id="debug" hidden></div>
+<div id="hint"><span></span></div>
+<div id="flash"></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>
