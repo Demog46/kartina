@@ -30,7 +30,7 @@ function askPassword(message) {
 const DEBUG = new URLSearchParams(location.search).has("debug");
 
 // ---------- журнал на компьютер-сервер (только в режиме live: там есть адрес /log) ----------
-let lastStatT = 0;
+let lastStatT = 0, handFrames = 0;
 const SEND_LOG = !/github\.io$/.test(location.hostname);
 function sendLog(line) {
   if (!SEND_LOG) return;
@@ -159,7 +159,16 @@ async function main() {
       if (cmd === HELLO) { gallery.onEvent(Event.ARRIVED, now); journal.log("голос", "привет"); }
       else gallery.onEvent(cmd, now, "голос");
     });
-    voice.speaking = () => gallery.playing();     // пока играет музыка, нужна фраза «картина, …»
+    voice.speaking = () => gallery.playing();     // пока играет музыка, нужна фраза «картина, …» (если wake_required)
+    let duckTimer = 0;
+    voice.onHearing = () => {
+      const au = gallery.audio;
+      if (au.paused) return;
+      au.volume = Math.min(au.volume, CONFIG.voice.duck_volume ?? 0.15);
+      clearTimeout(duckTimer);
+      duckTimer = setTimeout(() => { au.volume = G.music_volume; }, (CONFIG.voice.duck_s ?? 2.5) * 1000);
+    };
+    voice.onHeard = (text, conf, cmd) => journal.log("услышал", `${text} (уверенность ${conf.toFixed(2)}) → ${cmd || "не команда"}`);
   }
   const voiceInit = voice ? voice.init().catch(e => { console.warn("голос", e); journal.log("голос недоступен", e.message); voice = null; }) : null;
   let vision;
@@ -254,16 +263,17 @@ async function main() {
       const ev = presence.update(faceSeen || !!handLm, now);
       if (ev) gallery.onEvent(ev, now);
       const g = recognizer.process(handLm, now);
+      if (handLm) handFrames++;
       if (g) { gallery.onEvent(g, now); lastGesture = g; }
       fpsN++;
     }
     gallery.update(now);
     view.draw(now, gallery.zoom, gallery.rot, gallery.caption(now));
     if (dbg && nowMs - fpsT > 1000) {
-      const st = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
+      const st = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · рука в кадре: ${handFrames} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
       dbg.firstChild.textContent = st;
       if (nowMs - lastStatT > 10000) { sendLog("состояние;" + st); lastStatT = nowMs; }
-      fpsN = 0; fpsT = nowMs;
+      fpsN = 0; fpsT = nowMs; handFrames = 0;
     }
     requestAnimationFrame(loop);
   };

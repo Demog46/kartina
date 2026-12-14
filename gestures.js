@@ -78,15 +78,20 @@ export class GestureRecognizer {
   // Вверх, вниз, влево, вправо: запястье открытой ладони быстро смещается в одну сторону.
   _swipe(now) {
     const last = this.track[this.track.length - 1];
-    if (last.pose !== Pose.PALM) return null;
-    for (const p of this._recent(this.cfg.swipe_max_time_s, now)) {
+    const recent = this._recent(this.cfg.swipe_max_time_s, now);
+    // На ходу ладонь смазывается и не всегда распознаётся как открытая — хватит половины кадров.
+    if (recent.filter(p => p.pose === Pose.PALM).length * 2 < recent.length) return null;
+    const opposite = { [Gesture.LEFT]: Gesture.RIGHT, [Gesture.RIGHT]: Gesture.LEFT, [Gesture.UP]: Gesture.DOWN, [Gesture.DOWN]: Gesture.UP };
+    for (const p of recent) {
       const dx = last.x - p.x, dy = last.y - p.y;
-      if (Math.abs(dx) > this.cfg.swipe_min_dx && Math.abs(dy) < Math.abs(dx) / 2) {
-        return dx > 0 ? Gesture.RIGHT : Gesture.LEFT;
-      }
-      if (Math.abs(dy) > this.cfg.swipe_min_dy && Math.abs(dx) < Math.abs(dy) / 2) {
-        return dy < 0 ? Gesture.UP : Gesture.DOWN;   // в кадре y растёт вниз
-      }
+      let g = null;
+      if (Math.abs(dx) > this.cfg.swipe_min_dx && Math.abs(dy) < Math.abs(dx) * 0.7) g = dx > 0 ? Gesture.RIGHT : Gesture.LEFT;
+      else if (Math.abs(dy) > this.cfg.swipe_min_dy && Math.abs(dx) < Math.abs(dy) * 0.7) g = dy < 0 ? Gesture.UP : Gesture.DOWN;   // в кадре y растёт вниз
+      if (!g) continue;
+      // Рука возвращается после взмаха — это не новый жест.
+      if (this.lastSwipe && this.lastSwipe.g === opposite[g] && now - this.lastSwipe.t < (this.cfg.swipe_back_s ?? 1.5)) return null;
+      this.lastSwipe = { g, t: now };
+      return g;
     }
     return null;
   }

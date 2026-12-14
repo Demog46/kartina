@@ -71,6 +71,11 @@ export class Voice {
     const ctx = new AudioContext();
     const rec = new this.model.KaldiRecognizer(ctx.sampleRate, grammar(this.cfg.wake_word));
     rec.on("result", msg => this._result(msg.result));
+    // Человек начал говорить — сразу приглушаем музыку, чтобы она не мешала расслышать команду.
+    rec.on("partialresult", msg => {
+      const p = (msg.result?.partial || "").replace(/\[unk\]/g, "").trim();
+      if (p) this.onHearing?.(p);
+    });
     const src = ctx.createMediaStreamSource(stream);
     const node = ctx.createScriptProcessor(4096, 1, 1);
     node.onaudioprocess = e => { try { rec.acceptWaveform(e.inputBuffer); } catch (err) { console.warn(err); } };
@@ -84,8 +89,12 @@ export class Voice {
     if (!r || !r.text) return;
     // Отбрасываем неуверенно распознанные слова.
     const conf = r.result && r.result.length ? Math.min(...r.result.map(w => w.conf ?? 1)) : 1;
-    if (conf < this.cfg.min_confidence) return;
-    const cmd = parseCommand(r.text, { wake: this.cfg.wake_word, speaking: this.speaking() });
-    if (cmd) this.onCommand(cmd, r.text);
+    const text = r.text.replace(/\[unk\]/g, "").trim();
+    if (!text) return;
+    // Музыка у картины без слов, поэтому слово «картина» не обязательно (настройка wake_required).
+    const cmd = conf < this.cfg.min_confidence ? null
+      : parseCommand(text, { wake: this.cfg.wake_word, speaking: this.cfg.wake_required && this.speaking() });
+    this.onHeard?.(text, conf, cmd);
+    if (cmd) this.onCommand(cmd, text);
   }
 }
