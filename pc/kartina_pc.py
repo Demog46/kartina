@@ -208,6 +208,16 @@ def animate_wan(photo: Path, out: Path, cfg, progress=None):
     torch.cuda.empty_cache()
 
 
+def animate_comfy(photo: Path, out: Path, cfg, progress=None):
+    """Wan 2.2 I2V 14B через ComfyUI: заметно живее движения, чем у 5B (см. comfy_engine.py)."""
+    import comfy_engine
+    comfy_engine.animate_comfy(photo, out, cfg, progress, describe=describe, ffmpeg=ffmpeg, run=run, log=log)
+
+
+ENGINES = {"liveportrait": animate_liveportrait, "wan": animate_wan, "comfy": animate_comfy}
+PROGRESS_ENGINES = {"wan", "comfy"}
+
+
 # ------------------------------------------------------------------ описание фото и музыка
 
 
@@ -424,7 +434,7 @@ class Pipeline:
         self.store = FolderStore(up) if up["mode"] == "folder" else S3Store(up)
         engine = cfg["animate"]["engine"]
         self.engine = engine
-        self.animate = {"liveportrait": animate_liveportrait, "wan": animate_wan}.get(engine, animate_kenburns)
+        self.animate = ENGINES.get(engine, animate_kenburns)
         self.music = music_musicgen if cfg["music"]["engine"] == "musicgen" else music_test
         self.failed = set()
         cin = cfg.get("cloud_inbox", {})

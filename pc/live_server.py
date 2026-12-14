@@ -49,7 +49,7 @@ class Live:
         self.anim_cfg = {**cfg["animate"], **lc.get("animate", {})}
         self.music_cfg = {**cfg["music"], **lc.get("music", {})}
         self.engine = self.anim_cfg.get("engine", "wan")
-        self.animate = {"wan": K.animate_wan, "liveportrait": K.animate_liveportrait}.get(self.engine, K.animate_kenburns)
+        self.animate = K.ENGINES.get(self.engine, K.animate_kenburns)
         self.music = K.music_musicgen if self.music_cfg.get("engine") == "musicgen" else K.music_test
         self.lock = threading.Lock()
         f = self.out / "items.json"
@@ -117,8 +117,9 @@ class Live:
                 self.set(it, progress=3, stage="загружаю нейросеть" if self.engine == "wan" and "wan" not in K._models else "оживляю")
 
                 def prog(i, n):
-                    self.set(it, progress=5 + 80 * i / n, stage=f"оживляю: шаг {i} из {n}")
-                if self.engine == "wan":
+                    stage = f"оживляю: шаг {i} из {n}" if self.engine == "wan" else "нейросеть оживляет"
+                    self.set(it, progress=5 + 80 * i / n, stage=stage)
+                if self.engine in K.PROGRESS_ENGINES:
                     self.animate(photo, video, self.anim_cfg, progress=prog)
                 else:
                     self.animate(photo, video, self.anim_cfg)
