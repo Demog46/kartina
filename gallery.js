@@ -10,11 +10,17 @@ function loadImage(src) {
   return new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error("фото не загрузилось")); i.src = src; });
 }
 function loadVideo(src) {
+  // На планшетах Chrome часто не грузит ролик заранее (до касания экрана / в режиме экономии),
+  // и событие canplay не приходит. Поэтому ждём не дольше 6 с, дальше ролик догрузится при показе.
   return new Promise(ok => {
     const v = document.createElement("video");
     v.muted = true; v.loop = true; v.playsInline = true; v.preload = "auto";
-    v.oncanplay = () => ok(v);
-    v.onerror = () => ok(null);           // ролик не загрузился — покажем фото
+    v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
+    let done = false;
+    const fin = x => { if (!done) { done = true; ok(x); } };
+    v.oncanplay = v.onloadeddata = () => fin(v);
+    v.onerror = () => fin(null);           // ролик не загрузился — покажем фото
+    setTimeout(() => fin(v), 6000);
     v.src = src;
     v.load();
   });

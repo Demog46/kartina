@@ -140,7 +140,8 @@ async function main() {
   window.addEventListener("resize", () => view.resize());
   const net = () => (navigator.onLine ? "есть" : "нет");
 
-  status.textContent = G.cloud_url ? "Загружаю фото из облака…" : "Загружаю демонстрационные фото…";
+  new MutationObserver(() => sendLog("экран;" + status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
+  status.textContent = LIVE ? "Загружаю фото с компьютера…" : G.cloud_url ? "Загружаю фото из облака…" : "Загружаю демонстрационные фото…";
   try {
     await gallery.refresh();
     await gallery.go(gallery.index, 0, false);
@@ -183,6 +184,7 @@ async function main() {
     au.pause(); au.muted = false; au.currentTime = 0;
     if (!src) au.removeAttribute("src");
   } catch (e) {}
+  try { const v = gallery.view.cur?.video; if (v) { v.muted = true; v.play().catch(() => {}); } } catch (e) {}
   await upTo(keepScreenOn(), 2000);
   // Камера нужна только для жестов: если её нет или доступ не дали за 15 с — картина работает без жестов.
   let camera = true, camWhy = "";
