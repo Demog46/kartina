@@ -90,6 +90,8 @@ async function loadVision() {
 }
 
 async function startCamera(video) {
+  if (!window.isSecureContext || !navigator.mediaDevices)
+    throw new Error("Chrome считает адрес небезопасным — флаг unsafely-treat-insecure-origin-as-secure не применён");
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
@@ -167,12 +169,16 @@ async function main() {
   } catch (e) {}
   await upTo(keepScreenOn(), 2000);
   // Камера нужна только для жестов: если её нет или доступ не дали за 15 с — картина работает без жестов.
-  let camera = true;
+  let camera = true, camWhy = "";
   try {
     await Promise.race([startCamera(video),
       new Promise((_, no) => setTimeout(() => no(new Error("нет ответа на запрос камеры")), 15000))]);
   } catch (e) {
     camera = false;
+    camWhy = e.name === "NotAllowedError" ? "доступ запрещён — разрешите камеру для сайта в Chrome"
+           : e.name === "NotFoundError" ? "камера не найдена"
+           : e.name === "NotReadableError" ? "камера занята другим приложением"
+           : e.message;
     journal.log("камера недоступна, работаю без жестов", e.message);
     gallery.onEvent(Event.ARRIVED, performance.now() / 1000);   // без камеры считаем, что зритель есть
   }
@@ -236,7 +242,7 @@ async function main() {
     gallery.update(now);
     view.draw(now, gallery.zoom, gallery.rot, gallery.caption(now));
     if (dbg && nowMs - fpsT > 1000) {
-      dbg.firstChild.textContent = (camera ? "" : "КАМЕРА ВЫКЛ · ") + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
+      dbg.firstChild.textContent = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
       fpsN = 0; fpsT = nowMs;
     }
     requestAnimationFrame(loop);
