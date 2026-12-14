@@ -152,8 +152,10 @@ async function main() {
 
   await new Promise(resolve => overlay.addEventListener("click", resolve, { once: true }));
   overlay.textContent = "Включаю камеру…";
-  try { await document.documentElement.requestFullscreen?.({ navigationUI: "hide" }); } catch (e) {}
-  try { await screen.orientation?.lock?.("portrait"); } catch (e) {}
+  // Некоторые браузеры не отвечают на эти запросы вовсе — ждём не дольше 2 с.
+  const upTo = (p, ms) => Promise.race([Promise.resolve(p).catch(() => {}), new Promise(r => setTimeout(r, ms))]);
+  await upTo(document.documentElement.requestFullscreen?.({ navigationUI: "hide" }), 2000);
+  await upTo(screen.orientation?.lock?.("portrait"), 2000);
   // Разблокировка звука (браузер разрешает его только после касания). Без файла play() ждёт вечно — поэтому тишина.
   try {
     const au = gallery.audio, src = au.getAttribute("src");
@@ -163,7 +165,7 @@ async function main() {
     au.pause(); au.muted = false; au.currentTime = 0;
     if (!src) au.removeAttribute("src");
   } catch (e) {}
-  await keepScreenOn();
+  await upTo(keepScreenOn(), 2000);
   // Камера нужна только для жестов: если её нет или доступ не дали за 15 с — картина работает без жестов.
   let camera = true;
   try {
