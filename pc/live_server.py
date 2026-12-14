@@ -171,6 +171,20 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_POST(self):
+        # Журнал планшета: картина присылает сюда свои события, чтобы их было видно на компьютере.
+        if self.path.split("?")[0] != "/log":
+            self.send_error(404); return
+        n = min(int(self.headers.get("Content-Length") or 0), 20000)
+        text = self.rfile.read(n).decode("utf-8", "replace").strip()
+        who = self.client_address[0]
+        with open(HERE / "tablet_log.txt", "a", encoding="utf-8") as f:
+            for line in text.splitlines():
+                f.write(f"{time.strftime('%H:%M:%S')} [{who}] {line}\n")
+                if "ошибка" in line.lower() or "недоступ" in line.lower() or "выкл" in line.lower():
+                    print(f"[планшет {who}] {line}")
+        self.send_response(204); self.end_headers()
+
 
 def lan_ip():
     try:

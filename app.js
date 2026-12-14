@@ -29,6 +29,21 @@ function askPassword(message) {
 }
 const DEBUG = new URLSearchParams(location.search).has("debug");
 
+// ---------- журнал на компьютер-сервер (только в режиме live: там есть адрес /log) ----------
+let lastStatT = 0;
+const SEND_LOG = !/github\.io$/.test(location.hostname);
+function sendLog(line) {
+  if (!SEND_LOG) return;
+  try { fetch("log", { method: "POST", body: String(line).slice(0, 2000), keepalive: true }).catch(() => {}); } catch (e) {}
+}
+addEventListener("error", e => sendLog(`ошибка JS;${e.message} @ ${e.filename}:${e.lineno}`));
+addEventListener("unhandledrejection", e => sendLog(`ошибка promise;${e.reason?.message || e.reason}`));
+for (const k of ["warn", "error"]) {
+  const orig = console[k].bind(console);
+  console[k] = (...args) => { orig(...args); sendLog(`console.${k};${args.map(x => x?.message || String(x)).join(" ")}`); };
+}
+sendLog(`открыта;${navigator.userAgent}; secure=${window.isSecureContext}; mediaDevices=${!!navigator.mediaDevices}`);
+
 // ---------- журнал событий (хранится в памяти браузера, смотреть в режиме ?debug) ----------
 const journal = {
   log(event, detail = "") {
@@ -39,6 +54,7 @@ const journal = {
       localStorage.setItem("journal", JSON.stringify(all.slice(-5000)));
     } catch (e) { /* память недоступна — не страшно */ }
     if (DEBUG) console.log(line);
+    sendLog(`${event};${detail}`);
   },
   csv() {
     try { return "время;событие;подробности\n" + JSON.parse(localStorage.getItem("journal") || "[]").join("\n"); }
@@ -242,7 +258,9 @@ async function main() {
     gallery.update(now);
     view.draw(now, gallery.zoom, gallery.rot, gallery.caption(now));
     if (dbg && nowMs - fpsT > 1000) {
-      dbg.firstChild.textContent = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
+      const st = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
+      dbg.firstChild.textContent = st;
+      if (nowMs - lastStatT > 10000) { sendLog("состояние;" + st); lastStatT = nowMs; }
       fpsN = 0; fpsT = nowMs;
     }
     requestAnimationFrame(loop);
