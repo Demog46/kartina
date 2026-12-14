@@ -2,7 +2,7 @@
 // Фото оживляет компьютер (pc/kartina_pc.py) и кладёт в облако; планшет скачивает и показывает.
 // Камера → MediaPipe (лицо + рука) → жесты; микрофон → Vosk → команды.
 import { CONFIG } from "./config.js";
-import { GestureRecognizer } from "./gestures.js";
+import { holdPose, GestureRecognizer } from "./gestures.js";
 import { Gallery, GalleryView, State, Event } from "./gallery.js";
 import { CloudGallery, LocalGallery, forgetKey } from "./cloud.js";
 import { Voice, HELLO } from "./voice.js";
@@ -30,7 +30,7 @@ function askPassword(message) {
 const DEBUG = new URLSearchParams(location.search).has("debug");
 
 // ---------- журнал на компьютер-сервер (только в режиме live: там есть адрес /log) ----------
-let lastStatT = 0, handFrames = 0;
+let lastStatT = 0, handFrames = 0, lastPoseK = "", lastPoseT = 0;
 
 // Подсказка: кружок с позой руки заполняется, пока жест держат; крупная надпись — команда выполнена.
 let hintKey = "", flashText = "";
@@ -278,7 +278,15 @@ async function main() {
       const ev = presence.update(faceSeen || !!handLm, now);
       if (ev) gallery.onEvent(ev, now);
       const g = recognizer.process(handLm, now);
-      if (handLm) handFrames++;
+      if (handLm) {
+        handFrames++;
+        // Для настройки: раз в 2 с (и при смене позы) пишем в журнал, что картина видит.
+        const pk = recognizer.pose || "—";
+        if (pk !== lastPoseK || now - lastPoseT > 2) {
+          lastPoseK = pk; lastPoseT = now;
+          sendLog(`рука;поза ${pk}; ${JSON.stringify(holdPose.last || {})}`);
+        }
+      }
       if (g) { gallery.onEvent(g, now); lastGesture = g; }
       fpsN++;
     }

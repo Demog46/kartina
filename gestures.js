@@ -63,16 +63,16 @@ export function holdPose(lm) {
   const wrist = lm[0];
   const ext = TIPS.map((t, i) => dist(lm[t], wrist) > 1.15 * dist(lm[PIPS[i]], wrist));       // палец выпрямлен
   const curled = TIPS.map((t, i) => dist(lm[t], wrist) < 1.05 * dist(lm[PIPS[i]], wrist));  // палец согнут
-  // Большой палец отставлен: он длинный (кончик далеко от основания) и не лежит на согнутых пальцах, как в кулаке.
-  const thumbOut = dist(lm[4], lm[2]) > 0.6 * palm && dist(lm[4], wrist) > dist(lm[3], wrist) &&
-    Math.min(dist(lm[4], lm[6]), dist(lm[4], lm[10]), dist(lm[4], lm[7])) > 0.4 * palm;
   const nExt = ext.filter(Boolean).length, nCurled = curled.filter(Boolean).length;
-  if (nCurled === 4 && thumbOut) {
-    const dy = (lm[4].y - lm[2].y) / palm;           // y растёт вниз
-    if (dy < -0.5) return Hold.THUMB_UP;
-    if (dy > 0.5) return Hold.THUMB_DOWN;
-    return null;                                     // палец вбок — ничего
-  }
+  // 👍/👎: кончик большого пальца — самая верхняя (нижняя) точка руки с заметным запасом,
+  // а остальные четыре пальца не выпрямлены. В кулаке большой палец лежит на пальцах и никогда не торчит.
+  const others = lm.filter((_, i) => i !== 4 && i !== 3);
+  const top = Math.min(...others.map(q => q.y)), bottom = Math.max(...others.map(q => q.y));
+  const up = (top - lm[4].y) / palm, down = (lm[4].y - bottom) / palm;
+  holdPose.last = { up: +up.toFixed(2), down: +down.toFixed(2), ext: nExt, curled: nCurled };
+  if (nExt === 0 && up > 0.12) return Hold.THUMB_UP;
+  if (nExt === 0 && down > 0.12) return Hold.THUMB_DOWN;
+  const thumbOut = up > -0.05 || down > -0.05 || dist(lm[4], lm[5]) > 0.8 * palm;
   if (nCurled === 4 && !thumbOut) return Hold.FIST;
   if (ext[0] && curled[1] && curled[2] && curled[3]) return Hold.POINT;
   if (ext[0] && ext[1] && curled[2] && curled[3]) return Hold.VICTORY;
@@ -118,8 +118,10 @@ export class GestureRecognizer {
     const act = HOLD_ACTION[this.pose];
     if (!act || now < this.blockedUntil) { this.hint = this.pose === Hold.PALM ? { pose: Hold.PALM, progress: this.armedAt ? 1 : 0 } : null; return null; }
     const held = now - this.poseStart;
-    this.hint = { pose: this.pose, progress: Math.min(1, held / c.hold_s) };
-    if (held < c.hold_s) return null;
+    // Кулак легко сделать нечаянно — его держать дольше; громкость — быстрее.
+    const need = c.hold_s * (this.pose === Hold.FIST ? 1.5 : REPEATING.has(this.pose) ? 0.6 : 1);
+    this.hint = { pose: this.pose, progress: Math.min(1, held / need) };
+    if (held < need) return null;
     if (!this.fired || (REPEATING.has(this.pose) && now - this.fired >= c.repeat_s)) {
       if (!this.fired && !REPEATING.has(this.pose)) this.blockedUntil = now + c.cooldown_s;
       this.fired = now;
