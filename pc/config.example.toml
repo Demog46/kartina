@@ -25,6 +25,7 @@ seconds = 8              # длина ролика в режиме kenburns
 # --- engine = "comfy": Wan 2.2 I2V 14B через ComfyUI (install_comfy.bat) — живые, заметные движения ---
 comfy_dir = "D:/Kartina/ComfyUI_windows_portable"
 comfy_port = 8188
+comfy_args = ["--disable-pinned-memory", "--fast-disk", "--cache-none"]   # при 16 ГБ ОЗУ: без закреплённой памяти, выгрузка на диск, без кэша узлов
 comfy_unet_high = "Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf"
 comfy_unet_low = "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"
 comfy_lora_high = "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors"
