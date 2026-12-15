@@ -145,7 +145,11 @@ async function main() {
   const view = new GalleryView(canvas);
   if (G.cloud_url && new URLSearchParams(location.search).has("forgetkey")) await forgetKey();
   // Открыто с компьютера-сервера (live_server.py) — фото берутся с него и обновляются «вживую».
-  const LIVE = !/github\.io$/.test(location.hostname) || new URLSearchParams(location.search).has("live");
+  const qs = new URLSearchParams(location.search);
+  if (qs.get("cloud")) G.cloud_url = qs.get("cloud");          // для проверки: другая папка облака
+  const LIVE = !qs.get("cloud") && (!/github\.io$/.test(location.hostname) || qs.has("live"));
+  // Облачный «прямой эфир»: компьютер выкладывает в бакет ход оживления — опрашиваем часто.
+  const FAST = LIVE || (!!G.cloud_url && G.cloud_poll_s > 0);
   const source = LIVE ? new LocalGallery("gallery/items.json")
     : G.cloud_url ? new CloudGallery(G.cloud_url, askPassword) : new LocalGallery(G.demo);
   const gallery = new Gallery(G, source, view, journal);
@@ -235,7 +239,7 @@ async function main() {
   // из облака — раз в несколько минут, когда у картины никого нет.
   let busy = false;
   setInterval(async () => {
-    if (busy || (!LIVE && gallery.state !== State.IDLE)) return;
+    if (busy || (!FAST && gallery.state !== State.IDLE)) return;
     busy = true;
     try {
       const what = await gallery.refresh();
@@ -245,7 +249,7 @@ async function main() {
       else if (what === "list") await gallery.go(gallery.index, now, false);
     } catch (e) { console.warn("обновление не удалось", e); }
     busy = false;
-  }, LIVE ? 3000 : G.update_check_min * 60 * 1000);
+  }, LIVE ? 3000 : FAST ? G.cloud_poll_s * 1000 : G.update_check_min * 60 * 1000);
 
   const dbg = DEBUG ? $("debug") : null;
   if (dbg) {

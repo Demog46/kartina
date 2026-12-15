@@ -82,10 +82,13 @@ export class CloudGallery {
 
   // Загружает список фото. Пароль спрашивается только при первом запуске на планшете.
   async refresh() {
-    const keyinfo = JSON.parse(new TextDecoder().decode(await getBytes(`${this.base}/keyinfo.json`)));
     const blob = await getBytes(`${this.base}/manifest.enc`);
+    if (this.key) {                    // обычный опрос: ключ уже есть, keyinfo не перекачиваем
+      try { return await decryptJSON(this.key, "manifest.enc", blob); } catch (e) { this.key = null; }
+    }
+    const keyinfo = JSON.parse(new TextDecoder().decode(await getBytes(`${this.base}/keyinfo.json`)));
     let manifest = null;
-    const saved = this.key ? { key: this.key, salt: keyinfo.salt } : await loadKey();
+    const saved = await loadKey();
     if (saved && saved.salt === keyinfo.salt) {
       try { manifest = await decryptJSON(saved.key, "manifest.enc", blob); this.key = saved.key; } catch (e) { /* ключ устарел */ }
     }
@@ -102,6 +105,7 @@ export class CloudGallery {
   }
 
   async _file(f) {
+    if (!f || !f.file) return null;          // ролик или музыка ещё не готовы (нейросеть работает)
     if (!this.cache.has(f.file)) {
       const data = await decryptBytes(this.key, f.file, await getBytes(`${this.base}/${f.file}`));
       this.cache.set(f.file, URL.createObjectURL(new Blob([data], { type: TYPES[f.ext] || "application/octet-stream" })));
@@ -117,7 +121,7 @@ export class CloudGallery {
 
   // Освобождает память от файлов, которые не входят в keep (список элементов).
   trim(keep) {
-    const names = new Set(keep.flatMap(it => [it.photo.file, it.video.file, it.music.file]));
+    const names = new Set(keep.flatMap(it => [it.photo?.file, it.video?.file, it.music?.file]));
     for (const [name, url] of this.cache) if (!names.has(name)) { URL.revokeObjectURL(url); this.cache.delete(name); }
   }
 }

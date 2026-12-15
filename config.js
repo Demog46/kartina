@@ -26,7 +26,8 @@ export const CONFIG = {
     // Пустая строка — демонстрационные фото из assets/demo.
     cloud_url: "https://storage.yandexcloud.net/kartinochkaaaaa123/gallery",
     demo: "assets/demo/items.json",
-    update_check_min: 2,      // как часто проверять новые фото (минут), когда у картины никого нет
+    cloud_poll_s: 4,          // как часто проверять облако (секунд): новые фото и ход оживления; 0 — редко (update_check_min)
+    update_check_min: 2,      // если cloud_poll_s = 0: как часто проверять новые фото (минут), когда у картины никого нет
     music_volume: 0.8,        // максимальная громкость музыки
     volume_step: 0.15,        // шаг «громче/тише» (жестом 👍/👎 или голосом)
     leave_timeout_s: 30,      // через сколько секунд без посетителя музыка затихает

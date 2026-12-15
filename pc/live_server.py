@@ -52,6 +52,7 @@ class Live:
         self.animate = K.ENGINES.get(self.engine, K.animate_kenburns)
         self.music = K.music_musicgen if self.music_cfg.get("engine") == "musicgen" else K.music_test
         self.lock = threading.Lock()
+        self.mirror = None                          # CloudMirror: копия в облаке для картины вне дома
         f = self.out / "items.json"
         self.items = json.loads(f.read_text("utf-8")).get("items", []) if f.exists() else []
         for it in self.items:                       # недоделанные после перезапуска — переделать
@@ -65,6 +66,8 @@ class Live:
             tmp = self.out / "items.json.tmp"
             tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
             os.replace(tmp, self.out / "items.json")
+            if self.mirror:
+                self.mirror.push(self.items)
 
     def set(self, it, **kw):
         it.update(kw)
@@ -239,6 +242,16 @@ def main():
     if others:
         log("  (другие адреса компьютера, обычно виртуальные/VPN: " + ", ".join(others) + ")")
     log(f"Кладите фото в папку {live.inbox}")
+    if lc.get("cloud", False):
+        import getpass
+        from cloud_mirror import CloudMirror
+        password = os.environ.get("KARTINA_PASSWORD") or getpass.getpass("Пароль картины (тот же, что на планшете): ")
+        live.mirror = CloudMirror(cfg, live.out, password)
+        url = cfg.get("live", {}).get("cloud_page", "https://demog46.github.io/kartina/")
+        log(f"Картина из любого места: {url}")
+    if cfg.get("telegram", {}).get("token", "").strip():
+        from telegram_bot import TelegramBot
+        TelegramBot(cfg, live)
     if lc.get("tunnel", True):
         threading.Thread(target=tunnel, args=(port, live.out.parent), daemon=True).start()
     live.save()
