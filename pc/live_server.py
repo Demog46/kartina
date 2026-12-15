@@ -56,7 +56,7 @@ class Live:
         self.items = json.loads(f.read_text("utf-8")).get("items", []) if f.exists() else []
         for it in self.items:                       # недоделанные после перезапуска — переделать
             if it.get("status") != "ready":
-                it.update(status="queued", progress=0, stage="в очереди")
+                it.update(status="queued", progress=0, stage="в очереди", error="")
 
     # ---------------------------------------------------------------- список для картины
     def save(self):
