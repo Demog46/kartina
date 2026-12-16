@@ -17,7 +17,11 @@ import uuid
 from pathlib import Path
 
 _proc = None
-_expected = {}          # сколько секунд обычно занимает генерация (для полосы прогресса)
+_expected = {}
+
+
+class ComfyCrashed(RuntimeError):
+    pass          # сколько секунд обычно занимает генерация (для полосы прогресса)
 
 
 def _url(cfg, path):
@@ -118,6 +122,55 @@ def workflow(cfg, image_name, prompt, w, h, frames, prefix):
     }
 
 
+def _run(cfg, wf, prefix, key, progress, log):
+    """Отправляет задание и ждёт результат. Возвращает запись истории ComfyUI."""
+    r = _post(cfg, "/prompt", {"prompt": wf, "client_id": prefix})
+    if r.get("node_errors"):
+        raise RuntimeError(f"ошибка в задании ComfyUI: {json.dumps(r['node_errors'], ensure_ascii=False)[:1500]}")
+    pid = r["prompt_id"]
+    t0 = time.time()
+    expect = _expected.get(key, cfg.get("comfy_expected_s", 240))
+    misses = 0
+    while True:
+        time.sleep(2)
+        try:
+            hist = _get(cfg, f"/history/{pid}", timeout=30).get(pid)
+            misses = 0
+        except Exception:
+            hist = None
+            # во время загрузки модели ComfyUI может не отвечать по сети несколько секунд — это не сбой
+            if _proc is not None and _proc.poll() is not None:
+                raise ComfyCrashed("ComfyUI аварийно завершился (не хватило памяти?)")
+            misses += 1
+            if misses > 30 and not _alive(cfg):
+                raise ComfyCrashed("ComfyUI перестал отвечать")
+        if hist and (hist.get("outputs") or hist.get("status", {}).get("completed") is not None
+                     or hist.get("status", {}).get("status_str") == "error"):
+            break
+        if progress:
+            progress(min(95, int(100 * (time.time() - t0) / expect)), 100)
+    st = hist.get("status", {})
+    if st.get("status_str") == "error":
+        msgs = [m for m in st.get("messages", []) if m and m[0] == "execution_error"]
+        detail = msgs[0][1].get("exception_message", "") if msgs else ""
+        raise RuntimeError(f"ComfyUI: ошибка генерации {detail[:800]}")
+    _expected[key] = time.time() - t0
+    log(f"  нейросеть видео: {_expected[key]:.0f} с")
+    return hist
+
+
+def _stop():
+    """Закрывает ComfyUI, запущенный нами: следующее фото начнётся в «чистом» процессе."""
+    global _proc
+    if _proc is not None and _proc.poll() is None:
+        _proc.terminate()
+        try:
+            _proc.wait(30)
+        except Exception:
+            _proc.kill()
+    _proc = None
+
+
 def animate_comfy(photo: Path, out: Path, cfg, progress=None, *, describe, ffmpeg, run, log):
     from PIL import Image
     ensure_server(cfg, log)
@@ -131,40 +184,25 @@ def animate_comfy(photo: Path, out: Path, cfg, progress=None, *, describe, ffmpe
     prompt = cfg["comfy_prompt"].format(description=describe(photo))
     log(f"  Wan 2.2 14B: {w}×{h}, {frames} кадров, {cfg.get('comfy_steps', 4)} шага; описание: {prompt}")
     prefix = f"kartina/{job}"
-    r = _post(cfg, "/prompt", {"prompt": workflow(cfg, name, prompt, w, h, frames, prefix), "client_id": job})
-    if r.get("node_errors"):
-        raise RuntimeError(f"ошибка в задании ComfyUI: {json.dumps(r['node_errors'], ensure_ascii=False)[:1500]}")
-    pid = r["prompt_id"]
-    t0 = time.time()
     key = (w * h, frames)
-    expect = _expected.get(key, cfg.get("comfy_expected_s", 240))
-    hist = None
-    while True:
-        time.sleep(2)
+    wf = workflow(cfg, name, prompt, w, h, frames, prefix)
+    for attempt in (1, 2):
         try:
-            hist = _get(cfg, f"/history/{pid}").get(pid)
-        except Exception:
-            hist = None
-            if not _alive(cfg):
-                raise RuntimeError("ComfyUI перестал отвечать (не хватило памяти?) — подробности в kartina_comfy.log")
-        if hist and (hist.get("outputs") or hist.get("status", {}).get("completed") is not None
-                     or hist.get("status", {}).get("status_str") == "error"):
+            hist = _run(cfg, wf, prefix, key, progress, log)
             break
-        if progress:
-            progress(min(95, int(100 * (time.time() - t0) / expect)), 100)
-    st = hist.get("status", {})
-    if st.get("status_str") == "error":
-        msgs = [m for m in st.get("messages", []) if m and m[0] == "execution_error"]
-        detail = msgs[0][1].get("exception_message", "") if msgs else ""
-        raise RuntimeError(f"ComfyUI: ошибка генерации {detail[:800]}")
+        except ComfyCrashed as e:
+            # 16 ГБ ОЗУ впритык: изредка ComfyUI падает при загрузке модели. Перезапускаем и пробуем ещё раз.
+            _stop()
+            if attempt == 2:
+                raise RuntimeError(f"{e} — подробности в kartina_comfy.log")
+            log(f"  {e}; перезапускаю ComfyUI и пробую ещё раз")
+            time.sleep(5)
+            ensure_server(cfg, log)
+    if progress:
+        progress(100, 100)
     imgs = hist.get("outputs", {}).get("16", {}).get("images", [])
     if not imgs:
         raise RuntimeError("ComfyUI не вернул кадров")
-    dt = time.time() - t0
-    _expected[key] = dt
-    log(f"  нейросеть видео: {dt:.0f} с")
-    if progress:
-        progress(100, 100)
     # кадры → ролик (Wan 14B делает 16 кадров/с; при желании досчитываем промежуточные до 32 к/с)
     tmp = out.parent / f"frames_{job}"
     tmp.mkdir(exist_ok=True)
@@ -180,7 +218,9 @@ def animate_comfy(photo: Path, out: Path, cfg, progress=None, *, describe, ffmpe
     shutil.rmtree(tmp, ignore_errors=True)
     (root / "input" / name).unlink(missing_ok=True)
     # освобождаем видеокарту для музыки (MusicGen) — модели ComfyUI загрузит заново для следующего фото
-    if cfg.get("comfy_free_after", True):
+    if cfg.get("comfy_restart_each", True):
+        _stop()          # память освобождается полностью; ComfyUI запустится заново для следующего фото
+    elif cfg.get("comfy_free_after", True):
         try:
             _post(cfg, "/free", {"unload_models": True, "free_memory": True})
         except Exception:
