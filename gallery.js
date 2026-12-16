@@ -50,7 +50,19 @@ export class GalleryView {
     this.prev = this.cur;
     this.cur = slide;
     this.fadeStart = now;
+    // В странице держим только ролики текущего и предыдущего фото (см. #clips в index.html).
+    const box = document.getElementById("clips");
+    if (box) {
+      for (const v of [...box.children]) if (v !== slide.video && v !== this.prev?.video) { v.pause(); v.remove(); }
+      if (slide.video && slide.video.parentNode !== box) box.appendChild(slide.video);
+    }
     if (slide.video) { slide.video.currentTime = 0; slide.video.play().catch(() => {}); }
+  }
+
+  // Видео могло встать на паузу (экономия энергии, вкладка была скрыта) — запускаем снова.
+  keepPlaying() {
+    const v = this.cur?.video;
+    if (v && v.paused && v.readyState >= 1) v.play().catch(() => {});
   }
 
   _drawSlide(s, alpha, zoom, rot) {
@@ -73,6 +85,7 @@ export class GalleryView {
   }
 
   draw(now, zoom, rot, caption) {
+    if (!this._kp || now - this._kp > 1) { this._kp = now; this.keepPlaying(); }
     const dt = Math.min(0.1, now - (this.lastT || now));
     this.lastT = now;
     const a = Math.min(1, dt * 8);
