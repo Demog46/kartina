@@ -298,7 +298,12 @@ async function main() {
     showFeedback(recognizer.hint, gallery.flash, now);
     view.draw(now, gallery.zoom, gallery.rot, gallery.caption(now));
     if (dbg && nowMs - fpsT > 1000) {
-      const st = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · рука в кадре: ${handFrames} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}`;
+      const st = (camera ? "" : `КАМЕРА ВЫКЛ (${camWhy}) · `) + `кадров/с: ${fpsN} · ${gallery.state} · фото ${gallery.index + 1}/${gallery.items.length} · посетитель: ${presence.present ? "да" : "нет"} · рука в кадре: ${handFrames} · жест: ${lastGesture || "—"} · голос: ${voice ? (lastVoice || "слушаю") : "выкл"} · сеть: ${net()}` + (() => {
+        const v = gallery.view.cur?.video;
+        if (!v) return " · ролик: нет";
+        return ` · ролик: rs${v.readyState} ${v.paused ? "пауза" : "идёт"} t=${v.currentTime.toFixed(1)} ${v.videoWidth}×${v.videoHeight}` +
+          (v.error ? ` ошибка ${v.error.code} ${v.error.message || ""}` : "") + (v.parentNode ? "" : " (вне стр.)");
+      })() + " · v18";
       dbg.firstChild.textContent = st;
       if (nowMs - lastStatT > 10000) { sendLog("состояние;" + st); lastStatT = nowMs; }
       fpsN = 0; fpsT = nowMs; handFrames = 0;
