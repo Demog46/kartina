@@ -1,7 +1,7 @@
 // Работа картины без интернета. Всё нужное хранится в памяти планшета (Cache Storage):
 // файлы программы, звуки, модели MediaPipe и Vosk, зашифрованный портрет и ролики из облака.
 // Сеть нужна только для первого запуска и обновлений.
-const CACHE = "kartina-v18";
+const CACHE = "kartina-v19";
 const NET_TIMEOUT_MS = 4000;
 
 // Файлы, которые сохраняются сразу при установке (без них картина не запустится).
@@ -50,8 +50,11 @@ self.addEventListener("fetch", event => {
     }
     // 2. Программа и зашифрованный контент — сначала сеть (чтобы приходили обновления),
     //    без сети или при медленной сети — из памяти.
+    // Крупные зашифрованные ролики из облака по мобильному интернету могут идти дольше 4 с —
+    // для облака ждём сеть без ограничения времени.
+    const slow = url.hostname.endsWith("yandexcloud.net") || url.pathname.endsWith(".enc");
     try {
-      const fresh = await fetchWithTimeout(req);
+      const fresh = slow ? await fetch(req) : await fetchWithTimeout(req);
       if (fresh.ok) cache.put(key, fresh.clone());
       return fresh;
     } catch (e) {
