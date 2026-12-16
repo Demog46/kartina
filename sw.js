@@ -1,7 +1,7 @@
 // Работа картины без интернета. Всё нужное хранится в памяти планшета (Cache Storage):
 // файлы программы, звуки, модели MediaPipe и Vosk, зашифрованный портрет и ролики из облака.
 // Сеть нужна только для первого запуска и обновлений.
-const CACHE = "kartina-v19";
+const CACHE = "kartina-v20";
 const NET_TIMEOUT_MS = 4000;
 
 // Файлы, которые сохраняются сразу при установке (без них картина не запустится).
@@ -15,7 +15,7 @@ const STATIC_EXT = /\.(tar\.gz|task|tflite|wasm)$/;
 
 self.addEventListener("install", e => e.waitUntil((async () => {
   const cache = await caches.open(CACHE);
-  await Promise.all(PRECACHE.map(u => cache.add(u).catch(() => {})));
+  await Promise.all(PRECACHE.map(u => cache.add(new Request(u, { cache: "reload" })).catch(() => {})));   // мимо HTTP-кэша браузера
   self.skipWaiting();
 })()));
 
@@ -54,7 +54,8 @@ self.addEventListener("fetch", event => {
     // для облака ждём сеть без ограничения времени.
     const slow = url.hostname.endsWith("yandexcloud.net") || url.pathname.endsWith(".enc");
     try {
-      const fresh = slow ? await fetch(req) : await fetchWithTimeout(req);
+      // no-cache: браузер обязан сверить файл с сервером, а не брать устаревшую копию (GitHub Pages кэширует до 10 мин)
+      const fresh = slow ? await fetch(req) : await fetchWithTimeout(new Request(req, { cache: "no-cache" }));
       if (fresh.ok) cache.put(key, fresh.clone());
       return fresh;
     } catch (e) {

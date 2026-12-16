@@ -303,7 +303,7 @@ async function main() {
         if (!v) return " · ролик: нет";
         return ` · ролик: rs${v.readyState} ${v.paused ? "пауза" : "идёт"} t=${v.currentTime.toFixed(1)} ${v.videoWidth}×${v.videoHeight}` +
           (v.error ? ` ошибка ${v.error.code} ${v.error.message || ""}` : "") + (v.parentNode ? "" : " (вне стр.)");
-      })() + " · v19";
+      })() + " · v20";
       dbg.firstChild.textContent = st;
       if (nowMs - lastStatT > 10000) { sendLog("состояние;" + st); lastStatT = nowMs; }
       fpsN = 0; fpsT = nowMs; handFrames = 0;
